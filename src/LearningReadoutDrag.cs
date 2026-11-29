@@ -16,8 +16,8 @@ namespace PannyTrainer
     {
         public static Vector2 offset = Vector2.zero;
         public static bool dragging;
-        static Vector2 dragStart;
-        static Vector2 offsetStart;
+        public static Vector2 dragStart;
+        public static Vector2 offsetStart;
 
         static string FilePath =>
             Path.Combine(Application.persistentDataPath, "PannyTrainer_LRPos.txt");
