@@ -16,9 +16,17 @@ namespace PannyTrainer
             var h = new Harmony("panny.trainer");
             h.Patch(AccessTools.Method(typeof(Game), "FinalizeInit"),
                 postfix: new HarmonyMethod(typeof(HealBoot), nameof(AddComponent)));
-            // 特性式补丁（[HarmonyPatch]）必须显式 PatchAll 才会注册
-            h.PatchAll(typeof(HealBoot).Assembly);
-            Log.Message("[PannyTrainer] Harmony 补丁注册完成（含上帝模式拆解免掉落）。");
+            // 特性式补丁（[HarmonyPatch]）必须显式 PatchAll 才会注册。
+            // 用 try/catch 兜底：单个补丁签名不匹配不应拖垮整个静态构造（曾导致 Delete 窗口一起失效）。
+            try
+            {
+                h.PatchAll(typeof(HealBoot).Assembly);
+                Log.Message("[PannyTrainer] Harmony 补丁注册完成（含上帝模式拆解免掉落）。");
+            }
+            catch (System.Exception e)
+            {
+                Log.Error("[PannyTrainer] Harmony 补丁注册失败（其它功能不受影响）: " + e.Message);
+            }
         }
         private static void AddComponent(Game __instance)
         {
