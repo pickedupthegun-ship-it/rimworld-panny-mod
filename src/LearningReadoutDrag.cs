@@ -20,9 +20,10 @@ namespace PannyTrainer
         public static Vector2 dragStart;
         public static Vector2 offsetStart;
 
-        // 诊断用
-        public static bool loggedPrefix;
-        public static int mouseDownLogCount;
+        // 诊断状态
+        public static readonly HashSet<string> SeenEventTypes = new HashSet<string>();
+        public static bool LoggedFirstFrame;
+        public static bool LoggedInputDown;
 
         static string FilePath =>
             Path.Combine(Application.persistentDataPath, "PannyTrainer_LRPos.txt");
@@ -79,7 +80,7 @@ namespace PannyTrainer
                     prefix: new HarmonyMethod(typeof(LRDragPatch), nameof(LRDragPatch.Prefix)),
                     postfix: new HarmonyMethod(typeof(LRDragPatch), nameof(LRDragPatch.Postfix)),
                     transpiler: new HarmonyMethod(typeof(LRDragPatch), nameof(LRDragPatch.Transpiler)));
-                Log.Message("[PannyTrainer] 教学助手拖动补丁已注册（诊断版 v2）。");
+                Log.Message("[PannyTrainer] 教学助手拖动补丁已注册（诊断版 v3）。");
             }
             catch (Exception e)
             {
@@ -94,54 +95,93 @@ namespace PannyTrainer
         static FieldInfo RectField =>
             _rectField ?? (_rectField = AccessTools.Field(typeof(LearningReadout), "windowRect"));
 
-        // 诊断：Postfix 记录方法确实被执行、以及最终 windowRect 值（每次重算后）
-        public static void Postfix(LearningReadout __instance)
+        static Vector2 ToGui(Vector3 pm)
         {
-            if (LRDrag.mouseDownLogCount < 8 && RectField != null)
-            {
-                // 不在这里刷日志（每帧都调用），改为首次记录一次
-                if (!LRDrag.loggedPrefix)
-                {
-                    LRDrag.loggedPrefix = true;
-                    var r = (Rect)RectField.GetValue(__instance);
-                    Log.Message(string.Format(
-                        "[PannyTrainer][诊断] LearningReadoutOnGUI 已执行 | windowRect=({0:F1},{1:F1},{2:F1},{3:F1}) | UIScale={4:F2} | offset={5}",
-                        r.x, r.y, r.width, r.height, Prefs.UIScale, LRDrag.offset));
-                }
-            }
+            // Unity Input.mousePosition: 物理像素、左下原点。转成 GUI 左上原点 + UI 缩放
+            float scale = Prefs.UIScale;
+            if (scale <= 0.01f) scale = 1f;
+            return new Vector2(pm.x / scale, (Screen.height - pm.y) / scale);
         }
 
-        // 检测鼠标拖拽，更新偏移量
-        // 注意：Unity 的 Event.mousePosition 是 Vector3，需转成 Vector2
+        public static void Postfix(LearningReadout __instance)
+        {
+            if (LRDrag.LoggedFirstFrame || RectField == null) return;
+            LRDrag.LoggedFirstFrame = true;
+            var r = (Rect)RectField.GetValue(__instance);
+            Log.Message(string.Format(
+                "[PannyTrainer][诊断] 首帧 windowRect=({0:F1},{1:F1},{2:F1},{3:F1}) | UIScale={4:F3} | Screen={5}x{6} | Input.mouse={7}",
+                r.x, r.y, r.width, r.height, Prefs.UIScale, Screen.width, Screen.height, Input.mousePosition));
+        }
+
         public static void Prefix(LearningReadout __instance)
         {
-            var e = Event.current;
-            if (e == null || RectField == null) return;
-
+            if (RectField == null) return;
             var rect = (Rect)RectField.GetValue(__instance);
-            if (rect.width < 1f) return;
+            var e = Event.current;
 
-            var mp = new Vector2(e.mousePosition.x, e.mousePosition.y);
-
-            // 诊断：记录前几次按下事件，便于校准坐标
-            if (e.type == EventType.MouseDown && LRDrag.mouseDownLogCount < 6)
+            // 诊断 A：记录所有出现过的事件类型（每种只记一次）
+            if (e != null)
             {
-                LRDrag.mouseDownLogCount++;
-                Log.Message(string.Format(
-                    "[PannyTrainer][诊断-按下] mouse=({0:F1},{1:F1}) button={2} | rect=({3:F1},{4:F1},{5:F1},{6:F1}) | inside={7}",
-                    mp.x, mp.y, e.button, rect.x, rect.y, rect.width, rect.height, rect.Contains(mp)));
+                string key = e.type.ToString();
+                if (LRDrag.SeenEventTypes.Add(key))
+                {
+                    Log.Message(string.Format(
+                        "[PannyTrainer][诊断-事件] type={0} | evtMouse=({1:F1},{2:F1}) | inputGui=({3:F1},{4:F1}) | rect=({5:F1},{6:F1},{7:F1},{8:F1})",
+                        key, e.mousePosition.x, e.mousePosition.y,
+                        ToGui(Input.mousePosition).x, ToGui(Input.mousePosition).y,
+                        rect.x, rect.y, rect.width, rect.height));
+                }
+            }
+            else if (LRDrag.SeenEventTypes.Add("<null>"))
+            {
+                Log.Message("[PannyTrainer][诊断-事件] Event.current 是 null！");
             }
 
-            if (e.type == EventType.MouseDown && e.button == 0 && rect.Contains(mp))
+            if (rect.width < 1f) return;
+
+            // ---- 路径 B：直接读鼠标（应对 ImGui 移植每帧只调一次 OnGUI 的情况） ----
+            var mpB = ToGui(Input.mousePosition);
+            bool downB = Input.GetMouseButtonDown(0);
+            bool holdB = Input.GetMouseButton(0);
+            bool upB = Input.GetMouseButtonUp(0);
+
+            if (downB && !LRDrag.LoggedInputDown)
+            {
+                LRDrag.LoggedInputDown = true;
+                Log.Message(string.Format(
+                    "[PannyTrainer][诊断-鼠标按下] inputGui=({0:F1},{1:F1}) | rect=({2:F1},{3:F1},{4:F1},{5:F1}) | inside={6}",
+                    mpB.x, mpB.y, rect.x, rect.y, rect.width, rect.height, rect.Contains(mpB)));
+            }
+
+            if (downB && rect.Contains(mpB))
             {
                 LRDrag.dragging = true;
-                LRDrag.dragStart = mp;
+                LRDrag.dragStart = mpB;
+                LRDrag.offsetStart = LRDrag.offset;
+            }
+            else if (holdB && LRDrag.dragging)
+            {
+                LRDrag.offset = LRDrag.offsetStart + (mpB - LRDrag.dragStart);
+            }
+            else if (upB && LRDrag.dragging)
+            {
+                LRDrag.dragging = false;
+                LRDrag.Save();
+            }
+
+            // ---- 路径 A：走 Event（保留，某些事件循环下可用） ----
+            if (e == null) return;
+            var mpA = new Vector2(e.mousePosition.x, e.mousePosition.y);
+            if (e.type == EventType.MouseDown && e.button == 0 && rect.Contains(mpA))
+            {
+                LRDrag.dragging = true;
+                LRDrag.dragStart = mpA;
                 LRDrag.offsetStart = LRDrag.offset;
                 e.Use();
             }
             else if (e.type == EventType.MouseDrag && LRDrag.dragging)
             {
-                LRDrag.offset = LRDrag.offsetStart + (mp - LRDrag.dragStart);
+                LRDrag.offset = LRDrag.offsetStart + (mpA - LRDrag.dragStart);
                 e.Use();
             }
             else if (e.type == EventType.MouseUp && LRDrag.dragging)
@@ -152,7 +192,6 @@ namespace PannyTrainer
             }
         }
 
-        // 在 windowRect 计算后加上拖动偏移量
         public static IEnumerable<CodeInstruction> Transpiler(
             IEnumerable<CodeInstruction> instructions, ILGenerator generator)
         {
@@ -173,7 +212,6 @@ namespace PannyTrainer
                 yield break;
             }
 
-            // 诊断：列出所有 stfld 的字段名
             var stfldNames = new List<string>();
             foreach (var ins in list)
                 if (ins.opcode == OpCodes.Stfld)
@@ -190,7 +228,6 @@ namespace PannyTrainer
                     ins.operand is FieldInfo fi && fi.Name == "windowRect")
                 {
                     hits++;
-                    // this.windowRect.position += LRDrag.offset
                     yield return new CodeInstruction(OpCodes.Ldarg_0);
                     yield return new CodeInstruction(OpCodes.Ldarg_0);
                     yield return new CodeInstruction(OpCodes.Ldfld, windowRectField);
