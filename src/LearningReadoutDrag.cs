@@ -89,6 +89,7 @@ namespace PannyTrainer
             _rectField ?? (_rectField = AccessTools.Field(typeof(LearningReadout), "windowRect"));
 
         // 检测鼠标拖拽，更新偏移量
+        // 注意：Unity 的 Event.mousePosition 是 Vector3，需转成 Vector2
         public static void Prefix(LearningReadout __instance)
         {
             var e = Event.current;
@@ -99,17 +100,18 @@ namespace PannyTrainer
 
             // 拖动区域：面板顶部 28 像素高，右侧留 35 像素避开 + 按钮
             var dragArea = new Rect(rect.x, rect.y, rect.width - 35f, 28f);
+            var mp = new Vector2(e.mousePosition.x, e.mousePosition.y);
 
-            if (e.type == EventType.MouseDown && e.button == 0 && dragArea.Contains(e.mousePosition))
+            if (e.type == EventType.MouseDown && e.button == 0 && dragArea.Contains(mp))
             {
                 LRDrag.dragging = true;
-                LRDrag.dragStart = e.mousePosition;
+                LRDrag.dragStart = mp;
                 LRDrag.offsetStart = LRDrag.offset;
                 e.Use();
             }
             else if (e.type == EventType.MouseDrag && LRDrag.dragging)
             {
-                LRDrag.offset = LRDrag.offsetStart + (e.mousePosition - LRDrag.dragStart);
+                LRDrag.offset = LRDrag.offsetStart + (mp - LRDrag.dragStart);
                 e.Use();
             }
             else if (e.type == EventType.MouseUp && LRDrag.dragging)
