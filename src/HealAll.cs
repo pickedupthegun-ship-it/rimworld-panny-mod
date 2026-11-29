@@ -259,26 +259,20 @@ namespace PannyTrainer
                 l.Label("  没有阵亡的我方单位。");
             }
             l.Gap(8f);
-            if (RefuelUtil.Available)
+            int fTotal, fNeed;
+            FuelUtil.Count(out fTotal, out fNeed);
+            if (l.ButtonText("加满我方燃料（未满 " + fNeed + " / 共 " + fTotal + "）"))
             {
-                int vehTotal, vehNeed;
-                RefuelUtil.Count(out vehTotal, out vehNeed);
-                if (l.ButtonText("加满我方载具燃料（" + vehNeed + " / " + vehTotal + " 辆缺油）"))
-                {
-                    int n = RefuelUtil.FillAll();
-                    Messages.Message("PannyTrainer：已为 " + n + " 辆载具加满燃料。", MessageTypeDefOf.PositiveEvent, false);
-                    Close();
-                    return;
-                }
-            }
-            else
-            {
-                l.Label("  未检测到载具框架（Vehicle Framework 未启用）。");
+                int n = FuelUtil.FillAll();
+                Messages.Message("PannyTrainer：已加满 " + n + " 个燃料组件。", MessageTypeDefOf.PositiveEvent, false);
+                Close();
+                return;
             }
             l.Gap(6f);
             if (l.ButtonText("写入诊断日志"))
             {
-                Log.Message(RefuelUtil.DiagnosticLine());
+                Log.Message(FuelUtil.DiagnosticLine());
+                Log.Message(FuelUtil.DumpSelected());
                 Messages.Message("PannyTrainer：诊断信息已写入 Player.log", MessageTypeDefOf.TaskCompletion, false);
             }
             l.Gap(10f);
