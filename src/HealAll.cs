@@ -1,0 +1,258 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using HarmonyLib;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace PannyTrainer
+{
+    [StaticConstructorOnStartup]
+    public static class HealBoot
+    {
+        static HealBoot()
+        {
+            var h = new Harmony("panny.trainer");
+            h.Patch(AccessTools.Method(typeof(Game), "FinalizeInit"),
+                postfix: new HarmonyMethod(typeof(HealBoot), nameof(AddComponent)));
+        }
+        private static void AddComponent(Game __instance)
+        {
+            if (!__instance.components.OfType<HealComponent>().Any())
+                __instance.components.Add(new HealComponent(__instance));
+        }
+    }
+
+    public class HealComponent : GameComponent
+    {
+        public HealComponent(Game g) { }
+
+        public override void GameComponentUpdate()
+        {
+            var kb = DefDatabase<KeyBindingDef>.GetNamed("Panny_HealAll", false);
+            if (kb == null || !kb.JustPressed) return;
+            try
+            {
+                Find.WindowStack.Add(new Dialog_HealScope());
+            }
+            catch (Exception e)
+            {
+                Log.Error("[PannyTrainer] 打开恢复窗口失败: " + e);
+            }
+        }
+    }
+
+    public static class HealUtil
+    {
+        public static bool Usable(Pawn p)
+        {
+            return p != null && !p.Dead && p.health != null && p.needs != null;
+        }
+
+        public static List<Pawn> Selected()
+        {
+            var r = new List<Pawn>();
+            try
+            {
+                if (Find.Selector != null)
+                    foreach (object o in Find.Selector.SelectedObjects)
+                        if (o is Pawn p && Usable(p)) r.Add(p);
+            }
+            catch { }
+            return r;
+        }
+
+        public static bool IsOurs(Pawn p)
+        {
+            if (!Usable(p)) return false;
+            if (p.IsColonistPlayerControlled) return true;
+            if (p.IsPrisonerOfColony || p.IsSlaveOfColony) return true;
+            if (p.RaceProps != null && p.RaceProps.Animal && p.Faction == Faction.OfPlayer) return true;
+            return false;
+        }
+
+        public static List<Pawn> OurPawns(Func<Map, IEnumerable<Pawn>> source)
+        {
+            var r = new List<Pawn>();
+            try
+            {
+                foreach (Map m in Find.Maps)
+                    foreach (Pawn p in source(m))
+                        if (IsOurs(p)) r.Add(p);
+            }
+            catch { }
+            return r;
+        }
+
+        public static List<Pawn> ColonistsAllMaps() { return OurPawns(m => m.mapPawns.AllPawnsSpawned); }
+
+        public static List<Pawn> ColonistsCurrentMap()
+        {
+            var r = new List<Pawn>();
+            try
+            {
+                Map m = Find.CurrentMap;
+                if (m == null) return r;
+                foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
+                    if (IsOurs(p)) r.Add(p);
+            }
+            catch { }
+            return r;
+        }
+
+        public static bool IsOursDead(Pawn p)
+        {
+            if (p == null) return false;
+            if (p.IsColonistPlayerControlled) return true;
+            if (p.IsPrisonerOfColony || p.IsSlaveOfColony) return true;
+            if (p.RaceProps != null && p.RaceProps.Animal && p.Faction == Faction.OfPlayer) return true;
+            return false;
+        }
+
+        public static List<Pawn> DeadOurs()
+        {
+            var r = new List<Pawn>();
+            var seen = new HashSet<Pawn>();
+            try
+            {
+                foreach (Map m in Find.Maps)
+                    foreach (Thing t in m.listerThings.AllThings)
+                        if (t is Corpse c && c.InnerPawn != null && IsOursDead(c.InnerPawn) && seen.Add(c.InnerPawn))
+                            r.Add(c.InnerPawn);
+            }
+            catch { }
+            try
+            {
+                if (Find.WorldPawns != null)
+                    foreach (Pawn p in Find.WorldPawns.AllPawnsDead)
+                        if (IsOursDead(p) && seen.Add(p)) r.Add(p);
+            }
+            catch { }
+            return r;
+        }
+
+        public static int Revive(List<Pawn> dead)
+        {
+            int ok = 0;
+            foreach (Pawn p in dead)
+            {
+                try
+                {
+                    ResurrectionUtility.TryResurrect(p);
+                    if (!p.Dead)
+                    {
+                        ok++;
+                        Heal(new List<Pawn> { p });
+                    }
+                }
+                catch (Exception e)
+                {
+                    Log.Warning("[PannyTrainer] 复活 " + (p.LabelShort ?? "?") + " 失败: " + e.Message);
+                }
+            }
+            return ok;
+        }
+
+        public static void Heal(List<Pawn> list)
+        {
+            int colonists = 0, prisoners = 0, animals = 0, others = 0, events = 0;
+            foreach (Pawn p in list)
+            {
+                try
+                {
+                    var hs = p.health.hediffSet;
+                    foreach (Hediff h in hs.hediffs.ToList())
+                    {
+                        if (h is Hediff_Pregnant) continue;
+                        p.health.RemoveHediff(h);
+                        events++;
+                    }
+                    foreach (Hediff_MissingPart miss in hs.GetMissingPartsCommonAncestors().ToList())
+                    {
+                        p.health.RestorePart(miss.Part, null, false);
+                        events++;
+                    }
+                    foreach (Need n in p.needs.AllNeeds)
+                        if (n != null) n.CurLevel = n.MaxLevel;
+
+                    if (p.IsColonistPlayerControlled) colonists++;
+                    else if (p.IsPrisonerOfColony || p.IsSlaveOfColony) prisoners++;
+                    else if (p.RaceProps != null && p.RaceProps.Animal) animals++;
+                    else others++;
+                }
+                catch (Exception e)
+                {
+                    Log.Warning("[PannyTrainer] 恢复 " + (p.LabelShort ?? "?") + " 时出错: " + e.Message);
+                }
+            }
+            string msg = "PannyTrainer：已恢复 殖民者 " + colonists + " / 囚犯奴隶 " + prisoners + " / 动物 " + animals;
+            if (others > 0) msg += " / 其他 " + others;
+            msg += "；处理健康条目 " + events + " 条。";
+            Messages.Message(msg, MessageTypeDefOf.PositiveEvent, false);
+        }
+    }
+
+    public class Dialog_HealScope : Window
+    {
+        public Dialog_HealScope()
+        {
+            doCloseX = true;
+            absorbInputAroundWindow = true;
+            closeOnClickedOutside = true;
+        }
+
+        public override Vector2 InitialSize => new Vector2(430f, 400f);
+
+        public override void DoWindowContents(Rect inRect)
+        {
+            var l = new Listing_Standard();
+            l.Begin(inRect);
+            Text.Font = GameFont.Medium;
+            l.Label("恢复范围");
+            Text.Font = GameFont.Small;
+            l.Gap(8f);
+
+            var sel = HealUtil.Selected();
+            var all = HealUtil.ColonistsAllMaps();
+            var cur = HealUtil.ColonistsCurrentMap();
+
+            if (l.ButtonText("仅选中的单位（" + sel.Count + "）"))
+            {
+                if (sel.Count == 0) Messages.Message("没有选中任何可用单位。", MessageTypeDefOf.RejectInput, false);
+                else { HealUtil.Heal(sel); Close(); }
+                return;
+            }
+            if (l.ButtonText("全部我方单位·所有地图（" + all.Count + "）"))
+            {
+                HealUtil.Heal(all); Close(); return;
+            }
+            if (l.ButtonText("我方单位·当前地图（" + cur.Count + "）"))
+            {
+                HealUtil.Heal(cur); Close(); return;
+            }
+            l.Gap(8f);
+            var dead = HealUtil.DeadOurs();
+            if (dead.Count > 0)
+            {
+                if (l.ButtonText("复活我方阵亡单位（" + dead.Count + "）"))
+                {
+                    int n = HealUtil.Revive(dead);
+                    Messages.Message("PannyTrainer：已复活 " + n + " 名单位。", MessageTypeDefOf.PositiveEvent, false);
+                    Close();
+                    return;
+                }
+            }
+            else
+            {
+                l.Label("  没有阵亡的我方单位。");
+            }
+            l.Gap(10f);
+            if (l.ButtonText("取消")) Close();
+            l.Gap(6f);
+            Text.Font = GameFont.Tiny;
+            l.Label("范围说明：我方 = 殖民者、囚犯、奴隶、以及属于你的动物。不包含野生动物、访客与敌对单位。");
+            Text.Font = GameFont.Small;
+        }
+    }
+}
