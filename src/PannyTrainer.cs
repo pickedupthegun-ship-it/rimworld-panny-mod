@@ -28,6 +28,8 @@ namespace PannyTrainer
                     zeroed++;
                 }
             }
+            IncidentDef sc = DefDatabase<IncidentDef>.GetNamedSilentFail("ShortCircuit");
+            Log.Message("[PannyTrainer] 短路事件自检: " + (sc == null ? "ShortCircuit 已移除 ✓" : "ShortCircuit 仍存在 ✗（XML 补丁未生效）"));
             Log.Message("[PannyTrainer] 完成：免材料配方 " + cleared + " 个，工时清零 " + zeroed + " 个，共 " + all.Count + " 个配方。costList 未改动，市场价保留。");
         }
     }
