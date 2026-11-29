@@ -142,6 +142,12 @@ namespace PannyTrainer
             return false;
         }
 
+        // 原版 CompRefuelable 是火炬/炉灶/发射台这类燃烧设施，不算载具油箱
+        public static bool IsBurningFacility(ThingComp c)
+        {
+            return c.GetType().Name == "CompRefuelable";
+        }
+
         public static void Count(out int total, out int need)
         {
             total = 0; need = 0;
@@ -149,12 +155,34 @@ namespace PannyTrainer
             {
                 foreach (ThingComp c in FuelComps(t))
                 {
+                    if (IsBurningFacility(c)) continue;
                     float cur, max;
                     if (!TryLevels(c, out cur, out max)) continue;
                     total++;
                     if (cur < max - 0.01f) need++;
                 }
             }
+        }
+
+        // 全部燃料组件清单（含燃烧设施），用于诊断
+        public static string ListAll()
+        {
+            var sb = new StringBuilder("[PannyTrainer][诊断-燃料清单] ");
+            int burn = 0, veh = 0;
+            var names = new List<string>();
+            foreach (Thing t in PlayerThings())
+            {
+                foreach (ThingComp c in FuelComps(t))
+                {
+                    float cur, max;
+                    bool ok = TryLevels(c, out cur, out max);
+                    if (IsBurningFacility(c)) burn++;
+                    else { veh++; names.Add((t.LabelShort ?? "?") + "/" + c.GetType().Name + (ok ? (" " + cur + "/" + max) : "")); }
+                }
+            }
+            sb.Append("载具类=").Append(veh).Append(" 燃烧设施类=").Append(burn);
+            sb.Append(" | 载具明细: ").Append(names.Count == 0 ? "无" : string.Join("; ", names.ToArray()));
+            return sb.ToString();
         }
 
         public static int FillAll()
@@ -164,6 +192,7 @@ namespace PannyTrainer
             {
                 foreach (ThingComp c in FuelComps(t))
                 {
+                    if (IsBurningFacility(c)) continue;
                     float cur, max;
                     if (!TryLevels(c, out cur, out max)) continue;
                     if (cur >= max - 0.01f) continue;
