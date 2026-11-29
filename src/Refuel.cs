@@ -34,8 +34,9 @@ namespace PannyTrainer
 
         private static IEnumerable<ThingComp> FuelComps(Thing t)
         {
-            if (t.AllComps == null) yield break;
-            foreach (ThingComp c in t.AllComps)
+            ThingWithComps twc = t as ThingWithComps;
+            if (twc == null || twc.AllComps == null) yield break;
+            foreach (ThingComp c in twc.AllComps)
             {
                 if (c == null) continue;
                 string n = c.GetType().Name.ToLowerInvariant();
@@ -188,9 +189,10 @@ namespace PannyTrainer
             Thing sel = Find.Selector?.SingleSelectedThing;
             if (sel == null) return sb.Append("未选中任何目标").ToString();
             sb.Append(sel.LabelShort).Append(" (").Append(sel.GetType().FullName).Append(")");
-            if (sel.AllComps != null)
+            ThingWithComps selComps = sel as ThingWithComps;
+            if (selComps != null && selComps.AllComps != null)
             {
-                foreach (ThingComp c in sel.AllComps)
+                foreach (ThingComp c in selComps.AllComps)
                 {
                     Type ct = c.GetType();
                     string cn = ct.Name;
