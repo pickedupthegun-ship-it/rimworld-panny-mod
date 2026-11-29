@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using HarmonyLib;
 using RimWorld;
@@ -8,111 +9,217 @@ using Verse;
 
 namespace PannyTrainer
 {
-    // 载具加油：通过反射调用 Vehicle Framework 的 CompFueledTravel，
-    // 不硬引用 Vehicles.dll —— 载具 mod 被禁用时本 mod 依然能正常启动。
-    public static class RefuelUtil
+    // 通用加油：不写死任何载具 mod 的类型。
+    // 做法：遍历我方所有 Thing（含载具 Pawn 与建筑类载具），
+    // 找出"组件类名里带 Fuel"的组件，再按 属性可写 / Refuel(float) / 私有字段 的顺序尝试填充。
+    // 组件细节会写进诊断日志，便于定位未知实现。
+    public static class FuelUtil
     {
-        private static Type compType;
-        private static bool typeSearched;
+        private static readonly string[] CapNames = { "FuelCapacity", "Capacity", "fuelCapacity" };
+        private static readonly string[] CurNames = { "Fuel", "FuelLevel", "fuel", "currentFuel" };
 
-        private static Type CompType
+        public static bool Available => true;
+
+        private static IEnumerable<Thing> PlayerThings()
         {
-            get
+            var seen = new HashSet<Thing>();
+            foreach (Map m in Find.Maps)
             {
-                if (!typeSearched)
-                {
-                    typeSearched = true;
-                    compType = AccessTools.TypeByName("Vehicles.CompFueledTravel");
-                }
-                return compType;
+                foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
+                    if (p != null && !p.Dead && p.Faction == Faction.OfPlayer && seen.Add(p)) yield return p;
+                foreach (Thing t in m.listerThings.AllThings)
+                    if (t != null && !t.Destroyed && t.Faction == Faction.OfPlayer && !(t is Pawn) && seen.Add(t)) yield return t;
             }
         }
 
-        public static bool Available => CompType != null;
-
-        private static object Get(object comp, string prop)
+        private static IEnumerable<ThingComp> FuelComps(Thing t)
         {
-            try { return AccessTools.Property(CompType, prop)?.GetValue(comp); }
-            catch { return null; }
+            if (t.AllComps == null) yield break;
+            foreach (ThingComp c in t.AllComps)
+            {
+                if (c == null) continue;
+                string n = c.GetType().Name.ToLowerInvariant();
+                if (n.Contains("fuel") || n.Contains("refuel")) yield return c;
+            }
         }
 
-        // 返回 (我方载具总数, 需要加油的数量)
+        private static object FindMemberValue(object obj, string[] names)
+        {
+            Type t = obj.GetType();
+            foreach (string nm in names)
+            {
+                PropertyInfo pi = t.GetProperty(nm, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (pi != null && pi.CanRead && pi.GetIndexParameters().Length == 0)
+                {
+                    try { return pi.GetValue(obj); } catch { }
+                }
+                FieldInfo fi = t.GetField(nm, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (fi != null)
+                {
+                    try { return fi.GetValue(obj); } catch { }
+                }
+            }
+            // 尝试从 Props 读容量
+            PropertyInfo props = t.GetProperty("Props");
+            if (props != null)
+            {
+                object pr = null;
+                try { pr = props.GetValue(obj); } catch { }
+                if (pr != null)
+                {
+                    Type pt = pr.GetType();
+                    foreach (string nm in names)
+                    {
+                        PropertyInfo ppi = pt.GetProperty(nm, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                        if (ppi != null) { try { return ppi.GetValue(pr); } catch { } }
+                        FieldInfo pfi = pt.GetField(nm, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                        if (pfi != null) { try { return pfi.GetValue(pr); } catch { } }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static bool TryLevels(ThingComp c, out float cur, out float max)
+        {
+            cur = max = 0f;
+            object cu = FindMemberValue(c, CurNames);
+            object ca = FindMemberValue(c, CapNames);
+            if (cu == null || ca == null) return false;
+            try { cur = Convert.ToSingle(cu); max = Convert.ToSingle(ca); }
+            catch { return false; }
+            return max > 0.01f;
+        }
+
+        private static bool TryFill(ThingComp c, float remaining, out string how)
+        {
+            how = null;
+            Type t = c.GetType();
+            // 1) 可写的 Fuel 属性
+            foreach (string nm in CurNames)
+            {
+                PropertyInfo pi = t.GetProperty(nm, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (pi != null && pi.CanWrite && pi.GetIndexParameters().Length == 0)
+                {
+                    try
+                    {
+                        object ca = FindMemberValue(c, CapNames);
+                        if (ca == null) continue;
+                        pi.SetValue(c, Convert.ChangeType(ca, pi.PropertyType));
+                        how = "set:" + nm;
+                        return true;
+                    }
+                    catch { }
+                }
+            }
+            // 2) Refuel(float)
+            foreach (MethodInfo mi in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                if (mi.Name != "Refuel") continue;
+                ParameterInfo[] ps = mi.GetParameters();
+                if (ps.Length == 1 && ps[0].ParameterType == typeof(float))
+                {
+                    try { mi.Invoke(c, new object[] { remaining }); how = "Refuel(float)"; return true; }
+                    catch { }
+                }
+            }
+            // 3) 私有字段直写
+            foreach (string nm in CurNames)
+            {
+                FieldInfo fi = t.GetField(nm, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (fi == null) continue;
+                try
+                {
+                    object ca = FindMemberValue(c, CapNames);
+                    if (ca == null) continue;
+                    fi.SetValue(c, Convert.ChangeType(ca, fi.FieldType));
+                    how = "field:" + nm;
+                    return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
         public static void Count(out int total, out int need)
         {
             total = 0; need = 0;
-            if (!Available) return;
-            foreach (Pawn p in AllOurVehicles())
+            foreach (Thing t in PlayerThings())
             {
-                total++;
-                object comp = FindComp(p);
-                if (comp == null) continue;
-                try
+                foreach (ThingComp c in FuelComps(t))
                 {
-                    float toFull = Convert.ToSingle(Get(comp, "FuelCountToFull") ?? 0f);
-                    if (toFull > 0.01f) need++;
+                    float cur, max;
+                    if (!TryLevels(c, out cur, out max)) continue;
+                    total++;
+                    if (cur < max - 0.01f) need++;
                 }
-                catch { }
             }
         }
 
         public static int FillAll()
         {
             int filled = 0;
-            if (!Available) return 0;
-            var refuel = AccessTools.Method(CompType, "Refuel", new[] { typeof(float) });
-            if (refuel == null) return 0;
-            foreach (Pawn p in AllOurVehicles())
+            foreach (Thing t in PlayerThings())
             {
-                object comp = FindComp(p);
-                if (comp == null) continue;
-                try
+                foreach (ThingComp c in FuelComps(t))
                 {
-                    float toFull = Convert.ToSingle(Get(comp, "FuelCountToFull") ?? 0f);
-                    if (toFull <= 0.01f) continue;
-                    refuel.Invoke(comp, new object[] { toFull });
-                    filled++;
-                }
-                catch (Exception e)
-                {
-                    Log.Warning("[PannyTrainer] 载具加油失败(" + (p.LabelShort ?? "?") + "): " + e.Message);
+                    float cur, max;
+                    if (!TryLevels(c, out cur, out max)) continue;
+                    if (cur >= max - 0.01f) continue;
+                    string how;
+                    if (TryFill(c, max - cur, out how))
+                    {
+                        filled++;
+                        Log.Message("[PannyTrainer] 加油成功 " + (t.LabelShort ?? "?") + " / " + c.GetType().Name + " (" + how + ")");
+                    }
+                    else
+                    {
+                        Log.Warning("[PannyTrainer] 加油失败 " + (t.LabelShort ?? "?") + " / " + c.GetType().Name + "（未找到可写入口）");
+                    }
                 }
             }
             return filled;
         }
 
-        private static IEnumerable<Pawn> AllOurVehicles()
+        // 诊断：把选中目标的组件细节写进日志
+        public static string DumpSelected()
         {
-            var list = new List<Pawn>();
-            try
+            var sb = new StringBuilder("[PannyTrainer][诊断-选中] ");
+            Thing sel = Find.Selector?.SingleSelectedThing;
+            if (sel == null) return sb.Append("未选中任何目标").ToString();
+            sb.Append(sel.LabelShort).Append(" (").Append(sel.GetType().FullName).Append(")");
+            if (sel.AllComps != null)
             {
-                foreach (Map m in Find.Maps)
-                    foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
-                        if (p != null && !p.Dead && p.Faction == Faction.OfPlayer
-                            && p.GetType().FullName != null && p.GetType().FullName.StartsWith("Vehicles.")
-                            && FindComp(p) != null)
-                            list.Add(p);
+                foreach (ThingComp c in sel.AllComps)
+                {
+                    Type ct = c.GetType();
+                    string cn = ct.Name;
+                    if (!cn.ToLowerInvariant().Contains("fuel") && !cn.ToLowerInvariant().Contains("refuel")) continue;
+                    sb.Append(" || ").Append(cn).Append(": ");
+                    var parts = new List<string>();
+                    foreach (PropertyInfo pi in ct.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                    {
+                        if (!pi.Name.ToLowerInvariant().Contains("fuel") || pi.GetIndexParameters().Length > 0) continue;
+                        try { parts.Add(pi.Name + "=" + pi.GetValue(c)); } catch { }
+                    }
+                    foreach (FieldInfo fi in ct.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                    {
+                        if (!fi.Name.ToLowerInvariant().Contains("fuel")) continue;
+                        try { parts.Add(fi.Name + "=" + fi.GetValue(c)); } catch { }
+                    }
+                    sb.Append(string.Join(", ", parts.ToArray()));
+                }
             }
-            catch { }
-            return list;
+            return sb.ToString();
         }
 
-        private static object FindComp(Pawn p)
-        {
-            if (!Available || p.AllComps == null) return null;
-            foreach (ThingComp c in p.AllComps)
-                if (CompType.IsInstanceOfType(c)) return c;
-            return null;
-        }
-
-        // 诊断用：把当前状态写进日志
         public static string DiagnosticLine()
         {
             var sb = new StringBuilder("[PannyTrainer][诊断] ");
             sb.Append("上帝模式=").Append(DebugSettings.godMode ? "开" : "关");
             sb.Append(" | ShortCircuit=").Append(DefDatabase<IncidentDef>.GetNamedSilentFail("ShortCircuit") == null ? "已移除" : "仍存在");
-            sb.Append(" | 免材料配方=").Append(DefDatabase<RecipeDef>.AllDefsListForReading.Count(r => r.ingredients == null || r.ingredients.Count == 0));
             int total, need; Count(out total, out need);
-            sb.Append(" | 我方载具=").Append(total).Append("(缺油 ").Append(need).Append(")");
+            sb.Append(" | 我方燃料组件=").Append(total).Append("(未满 ").Append(need).Append(")");
             Map m = Find.CurrentMap;
             if (m != null)
             {
