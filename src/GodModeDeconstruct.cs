@@ -11,12 +11,17 @@ namespace PannyTrainer
     [HarmonyPatch(typeof(GenLeaving), nameof(GenLeaving.CanBuildingLeaveResources))]
     public static class Patch_GodModeNoDeconstructLeavings
     {
+        private static bool loggedOnce;
+
         public static void Postfix(Building b, ref bool __result)
         {
-            if (__result && Current.ProgramState == ProgramState.Playing
-                && DebugSettings.godMode && b != null)
+            if (!__result || b == null) return;
+            if (Current.ProgramState != ProgramState.Playing || !DebugSettings.godMode) return;
+            __result = false;
+            if (!loggedOnce)
             {
-                __result = false;
+                loggedOnce = true;
+                Log.Message("[PannyTrainer] 上帝模式拆解免掉落补丁已生效。");
             }
         }
     }

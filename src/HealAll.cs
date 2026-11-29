@@ -16,6 +16,9 @@ namespace PannyTrainer
             var h = new Harmony("panny.trainer");
             h.Patch(AccessTools.Method(typeof(Game), "FinalizeInit"),
                 postfix: new HarmonyMethod(typeof(HealBoot), nameof(AddComponent)));
+            // 特性式补丁（[HarmonyPatch]）必须显式 PatchAll 才会注册
+            h.PatchAll(typeof(HealBoot).Assembly);
+            Log.Message("[PannyTrainer] Harmony 补丁注册完成（含上帝模式拆解免掉落）。");
         }
         private static void AddComponent(Game __instance)
         {
