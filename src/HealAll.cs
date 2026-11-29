@@ -261,7 +261,7 @@ namespace PannyTrainer
             l.Gap(8f);
             int fTotal, fNeed;
             FuelUtil.Count(out fTotal, out fNeed);
-            if (l.ButtonText("加满我方燃料（未满 " + fNeed + " / 共 " + fTotal + "）"))
+            if (l.ButtonText("加满我方载具燃料（未满 " + fNeed + " / 共 " + fTotal + "）"))
             {
                 int n = FuelUtil.FillAll();
                 Messages.Message("PannyTrainer：已加满 " + n + " 个燃料组件。", MessageTypeDefOf.PositiveEvent, false);
@@ -273,6 +273,7 @@ namespace PannyTrainer
             {
                 Log.Message(FuelUtil.DiagnosticLine());
                 Log.Message(FuelUtil.DumpSelected());
+                Log.Message(FuelUtil.ListAll());
                 Messages.Message("PannyTrainer：诊断信息已写入 Player.log", MessageTypeDefOf.TaskCompletion, false);
             }
             l.Gap(10f);
