@@ -213,7 +213,7 @@ namespace PannyTrainer
             closeOnClickedOutside = true;
         }
 
-        public override Vector2 InitialSize => new Vector2(470f, 470f);
+        public override Vector2 InitialSize => new Vector2(470f, 520f);
 
         public override void DoWindowContents(Rect inRect)
         {
@@ -267,6 +267,11 @@ namespace PannyTrainer
                 Messages.Message("PannyTrainer：已加满 " + n + " 个燃料组件。", MessageTypeDefOf.PositiveEvent, false);
                 Close();
                 return;
+            }
+            l.Gap(6f);
+            if (l.ButtonText("白天光照：" + (VisualDaylight.Enabled ? "开（点此关闭）" : "关（点此开启）")))
+            {
+                VisualDaylight.Toggle();
             }
             l.Gap(6f);
             if (l.ButtonText("写入诊断日志"))
