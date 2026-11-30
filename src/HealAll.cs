@@ -298,13 +298,13 @@ namespace PannyTrainer
                 l.Label("  没有阵亡的我方单位。");
             }
             l.Gap(8f);
-            var sel = HealUtil.DeadSelected();
-            if (sel.Count > 0)
+            var selDead = HealUtil.DeadSelected();
+            if (selDead.Count > 0)
             {
-                if (l.ButtonText("复活选中的对象（" + sel.Count + "）"))
+                if (l.ButtonText("复活选中的对象（" + selDead.Count + "）"))
                 {
-                    int n = HealUtil.Revive(sel);
-                    HealUtil.DownOutsiders(sel);
+                    int n = HealUtil.Revive(selDead);
+                    HealUtil.DownOutsiders(selDead);
                     Messages.Message("PannyTrainer：已复活 " + n + " 名单位。非我方单位已自动打晕，可直接逮捕。",
                         MessageTypeDefOf.PositiveEvent, false);
                     Close();
