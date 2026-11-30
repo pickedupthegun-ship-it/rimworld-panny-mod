@@ -108,7 +108,6 @@ namespace PannyTrainer
         }
     }
 
-    [HarmonyPatch(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(int) })]
     public static class Patch_VisualGlow_Index
     {
         public static void Postfix(ref Color32 __result)
@@ -121,7 +120,6 @@ namespace PannyTrainer
         }
     }
 
-    [HarmonyPatch(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(IntVec3) })]
     public static class Patch_VisualGlow_Cell
     {
         public static void Postfix(ref Color32 __result)
@@ -135,7 +133,6 @@ namespace PannyTrainer
     }
 
     // 夜晚还有一层"全屏色调"（MatBases.LightOverlay.color 由天空亮度决定），一起中和掉
-    [HarmonyPatch(typeof(SkyManager), "SkyManagerUpdate")]
     public static class Patch_SkyTint
     {
         public static void Postfix()
