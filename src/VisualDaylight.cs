@@ -13,7 +13,15 @@ namespace PannyTrainer
     public static class VisualDaylight
     {
         public static bool Enabled;
-        public const float Level = 1f;
+
+        // 诊断：记录前几次原始颜色值，用于确认颜色语义
+        static int _notes;
+        public static void NoteOriginal(Color32 c)
+        {
+            if (_notes >= 5) return;
+            _notes++;
+            Log.Message("[PannyTrainer][诊断] VisualGlowAt 原始颜色 = (" + c.r + "," + c.g + "," + c.b + ",a=" + c.a + ")");
+        }
 
         static string FilePath =>
             Path.Combine(Application.persistentDataPath, "PannyTrainer_VisualDay.txt");
@@ -84,20 +92,26 @@ namespace PannyTrainer
     [HarmonyPatch(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(int) })]
     public static class Patch_VisualGlow_Index
     {
-        public static void Postfix(ref float __result)
+        public static void Postfix(ref Color32 __result)
         {
-            if (VisualDaylight.Enabled && __result < VisualDaylight.Level)
-                __result = VisualDaylight.Level;
+            if (VisualDaylight.Enabled)
+            {
+                VisualDaylight.NoteOriginal(__result);
+                __result = new Color32(255, 255, 255, __result.a);
+            }
         }
     }
 
     [HarmonyPatch(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(IntVec3) })]
     public static class Patch_VisualGlow_Cell
     {
-        public static void Postfix(ref float __result)
+        public static void Postfix(ref Color32 __result)
         {
-            if (VisualDaylight.Enabled && __result < VisualDaylight.Level)
-                __result = VisualDaylight.Level;
+            if (VisualDaylight.Enabled)
+            {
+                VisualDaylight.NoteOriginal(__result);
+                __result = new Color32(255, 255, 255, __result.a);
+            }
         }
     }
 }
