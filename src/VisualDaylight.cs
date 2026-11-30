@@ -1,0 +1,103 @@
+using System;
+using System.Globalization;
+using System.IO;
+using HarmonyLib;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace PannyTrainer
+{
+    // 纯视觉白天光照：只改地面光照贴图（VisualGlowAt），不碰游戏逻辑用的 GroundGlowAt / PsychGlowAt。
+    // 因此作物生长、太阳能、光照心情加成都按真实时间计算，画面看起来是白天而已。
+    public static class VisualDaylight
+    {
+        public static bool Enabled;
+        public const float Level = 1f;
+
+        static string FilePath =>
+            Path.Combine(Application.persistentDataPath, "PannyTrainer_VisualDay.txt");
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return;
+                Enabled = File.ReadAllText(FilePath).Trim() == "1";
+            }
+            catch (Exception e) { Log.Warning("[PannyTrainer] 读取白天模式设置失败: " + e.Message); }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(FilePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+                File.WriteAllText(FilePath, Enabled ? "1" : "0");
+            }
+            catch (Exception e) { Log.Warning("[PannyTrainer] 保存白天模式设置失败: " + e.Message); }
+        }
+
+        public static void Toggle()
+        {
+            Enabled = !Enabled;
+            Save();
+            Messages.Message("PannyTrainer：白天光照 " + (Enabled ? "已开启" : "已关闭") + "（只影响画面，不影响游戏时间与玩法）",
+                MessageTypeDefOf.TaskCompletion, false);
+            Log.Message("[PannyTrainer] 白天光照切换为: " + (Enabled ? "开" : "关"));
+        }
+    }
+
+    [StaticConstructorOnStartup]
+    public static class VisualDaylightBoot
+    {
+        static VisualDaylightBoot()
+        {
+            VisualDaylight.Load();
+            try
+            {
+                var h = new Harmony("panny.trainer.visualday");
+                int n = 0;
+                var byIndex = AccessTools.Method(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(int) });
+                var byCell = AccessTools.Method(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(IntVec3) });
+                if (byIndex != null)
+                {
+                    h.Patch(byIndex, postfix: new HarmonyMethod(typeof(Patch_VisualGlow_Index), nameof(Patch_VisualGlow_Index.Postfix)));
+                    n++;
+                }
+                if (byCell != null)
+                {
+                    h.Patch(byCell, postfix: new HarmonyMethod(typeof(Patch_VisualGlow_Cell), nameof(Patch_VisualGlow_Cell.Postfix)));
+                    n++;
+                }
+                Log.Message("[PannyTrainer] 白天光照补丁已注册，方法数=" + n + "，当前状态=" + (VisualDaylight.Enabled ? "开" : "关"));
+            }
+            catch (Exception e)
+            {
+                Log.Error("[PannyTrainer] 白天光照补丁注册失败: " + e);
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(int) })]
+    public static class Patch_VisualGlow_Index
+    {
+        public static void Postfix(ref float __result)
+        {
+            if (VisualDaylight.Enabled && __result < VisualDaylight.Level)
+                __result = VisualDaylight.Level;
+        }
+    }
+
+    [HarmonyPatch(typeof(GlowGrid), "VisualGlowAt", new[] { typeof(IntVec3) })]
+    public static class Patch_VisualGlow_Cell
+    {
+        public static void Postfix(ref float __result)
+        {
+            if (VisualDaylight.Enabled && __result < VisualDaylight.Level)
+                __result = VisualDaylight.Level;
+        }
+    }
+}
