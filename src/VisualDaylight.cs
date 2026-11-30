@@ -52,6 +52,19 @@ namespace PannyTrainer
         {
             Enabled = !Enabled;
             Save();
+
+            // 关键：光照会被烘焙成贴图缓存，不强制重绘会出现黑块/高亮残留、且无法恢复
+            try
+            {
+                var map = Find.CurrentMap;
+                if (map != null && map.mapDrawer != null)
+                    map.mapDrawer.RegenerateEverythingNow();
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 重绘光照缓存失败: " + e.Message);
+            }
+
             Messages.Message("PannyTrainer：白天光照 " + (Enabled ? "已开启" : "已关闭") + "（只影响画面，不影响游戏时间与玩法）",
                 MessageTypeDefOf.TaskCompletion, false);
             Log.Message("[PannyTrainer] 白天光照切换为: " + (Enabled ? "开" : "关"));
