@@ -80,6 +80,12 @@ namespace PannyTrainer
                     h.Patch(byCell, postfix: new HarmonyMethod(typeof(Patch_VisualGlow_Cell), nameof(Patch_VisualGlow_Cell.Postfix)));
                     n++;
                 }
+                var skyUpd = AccessTools.Method(typeof(SkyManager), "SkyManagerUpdate");
+                if (skyUpd != null)
+                {
+                    h.Patch(skyUpd, postfix: new HarmonyMethod(typeof(Patch_SkyTint), nameof(Patch_SkyTint.Postfix)));
+                    n++;
+                }
                 Log.Message("[PannyTrainer] 白天光照补丁已注册，方法数=" + n + "，当前状态=" + (VisualDaylight.Enabled ? "开" : "关"));
             }
             catch (Exception e)
@@ -112,6 +118,18 @@ namespace PannyTrainer
                 VisualDaylight.NoteOriginal(__result);
                 __result = new Color32(255, 255, 255, __result.a);
             }
+        }
+    }
+
+    // 夜晚还有一层"全屏色调"（MatBases.LightOverlay.color 由天空亮度决定），一起中和掉
+    [HarmonyPatch(typeof(SkyManager), "SkyManagerUpdate")]
+    public static class Patch_SkyTint
+    {
+        public static void Postfix()
+        {
+            if (!VisualDaylight.Enabled) return;
+            var m = MatBases.LightOverlay;
+            if (m != null) m.color = Color.white;
         }
     }
 }
