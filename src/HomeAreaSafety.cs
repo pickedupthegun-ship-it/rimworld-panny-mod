@@ -52,6 +52,19 @@ namespace PannyTrainer
     [StaticConstructorOnStartup]
     public static class HomeSafetyBoot
     {
+        static System.Reflection.MethodInfo Find(System.Type t, string name)
+        {
+            foreach (var m in t.GetMethods(
+                System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.DeclaredOnly))
+                if (m.Name == name) return m;
+            Log.Warning("[PannyTrainer] 禁爆：未找到方法 " + t.Name + "." + name);
+            return null;
+        }
+
         static HomeSafetyBoot()
         {
             try
@@ -59,42 +72,42 @@ namespace PannyTrainer
                 var h = new Harmony("panny.trainer.homesafety");
                 int n = 0;
 
-                var m1 = AccessTools.Method(typeof(GenDraw), "DoExplosion");
+                var m1 = Find(typeof(GenDraw), "DoExplosion");
                 if (m1 != null)
                 {
                     h.Patch(m1, prefix: new HarmonyMethod(typeof(Patch_NoExplosion), nameof(Patch_NoExplosion.Prefix)));
                     n++;
                 }
 
-                var m2 = AccessTools.Method(typeof(FireUtility), "TryStartFireIn");
+                var m2 = Find(typeof(FireUtility), "TryStartFireIn");
                 if (m2 != null)
                 {
                     h.Patch(m2, prefix: new HarmonyMethod(typeof(Patch_NoFire), nameof(Patch_NoFire.Prefix)));
                     n++;
                 }
 
-                var m3 = AccessTools.Method(typeof(FireUtility), "TryAttachFire");
+                var m3 = Find(typeof(FireUtility), "TryAttachFire");
                 if (m3 != null)
                 {
                     h.Patch(m3, prefix: new HarmonyMethod(typeof(Patch_NoFireAttach), nameof(Patch_NoFireAttach.Prefix)));
                     n++;
                 }
 
-                var m4 = AccessTools.Method(typeof(ShortCircuitUtility), "DoShortCircuit");
+                var m4 = Find(typeof(ShortCircuitUtility), "DoShortCircuit");
                 if (m4 != null)
                 {
                     h.Patch(m4, prefix: new HarmonyMethod(typeof(Patch_NoShort), nameof(Patch_NoShort.Prefix)));
                     n++;
                 }
 
-                var m5 = AccessTools.Method(typeof(ShortCircuitUtility), "TryShortCircuitInRain");
+                var m5 = Find(typeof(ShortCircuitUtility), "TryShortCircuitInRain");
                 if (m5 != null)
                 {
                     h.Patch(m5, prefix: new HarmonyMethod(typeof(Patch_NoRainShort), nameof(Patch_NoRainShort.Prefix)));
                     n++;
                 }
 
-                Log.Message("[PannyTrainer] 居住区禁爆补丁已注册，方法数=" + n);
+                Log.Message("[PannyTrainer] 居住区禁爆补丁已注册，方法数=" + n + "/5");
             }
             catch (Exception e)
             {
@@ -103,7 +116,6 @@ namespace PannyTrainer
         }
     }
 
-    [HarmonyPatch(typeof(GenDraw), "DoExplosion")]
     public static class Patch_NoExplosion
     {
         // 返回 false = 跳过原方法 = 爆炸不发生
@@ -118,7 +130,6 @@ namespace PannyTrainer
         }
     }
 
-    [HarmonyPatch(typeof(FireUtility), "TryStartFireIn")]
     public static class Patch_NoFire
     {
         public static bool Prefix(IntVec3 c, Map map)
@@ -132,7 +143,6 @@ namespace PannyTrainer
         }
     }
 
-    [HarmonyPatch(typeof(FireUtility), "TryAttachFire")]
     public static class Patch_NoFireAttach
     {
         public static bool Prefix(Thing t)
@@ -146,7 +156,6 @@ namespace PannyTrainer
         }
     }
 
-    [HarmonyPatch(typeof(ShortCircuitUtility), "DoShortCircuit")]
     public static class Patch_NoShort
     {
         public static bool Prefix(Thing culprit)
@@ -160,7 +169,6 @@ namespace PannyTrainer
         }
     }
 
-    [HarmonyPatch(typeof(ShortCircuitUtility), "TryShortCircuitInRain")]
     public static class Patch_NoRainShort
     {
         public static bool Prefix(Thing thing)
