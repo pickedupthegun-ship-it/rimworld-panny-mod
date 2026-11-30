@@ -8,7 +8,7 @@ namespace PannyTrainer
 {
     // 居住区绝对安全：划分了居住区的格子里，禁止一切爆炸与起火
     // 覆盖范围（反汇编确认的调用链）：
-    //   GenDraw.DoExplosion      —— 一切爆炸的总闸门（30 个调用者：电池/短路/榴弹/迫击炮/闪电/地雷…）
+    //   GenExplosion.DoExplosion      —— 一切爆炸的总闸门（30 个调用者：电池/短路/榴弹/迫击炮/闪电/地雷…）
     //   FireUtility.TryStartFireIn / TryAttachFire —— 一切起火
     //   ShortCircuitUtility.DoShortCircuit / TryShortCircuitInRain —— 短路事件本体（含雨天短路）
     public static class HomeSafety
@@ -72,7 +72,7 @@ namespace PannyTrainer
                 var h = new Harmony("panny.trainer.homesafety");
                 int n = 0;
 
-                var m1 = Find(typeof(GenDraw), "DoExplosion");
+                var m1 = Find(typeof(GenExplosion), "DoExplosion");
                 if (m1 != null)
                 {
                     h.Patch(m1, prefix: new HarmonyMethod(typeof(Patch_NoExplosion), nameof(Patch_NoExplosion.Prefix)));
