@@ -17,7 +17,10 @@ namespace PannyTrainer
             List<RecipeDef> all = DefDatabase<RecipeDef>.AllDefsListForReading;
             foreach (RecipeDef r in all)
             {
-                if (r.ingredients != null && r.ingredients.Count > 0)
+                // 注意：使用"未完成品"的配方（裁缝做衣服、机床做武器等）不能清材料——
+                // 材料是产品的本体材质，清空会让 CalculateDominantIngredient 返回 null，
+                // 然后 MakeUnfinishedThingIfNeeded 里 dominant.def 空引用，小人到场即崩、无限循环
+                if (r.ingredients != null && r.ingredients.Count > 0 && !r.UsesUnfinishedThing)
                 {
                     r.ingredients.Clear();
                     cleared++;
