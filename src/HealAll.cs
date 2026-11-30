@@ -165,6 +165,45 @@ namespace PannyTrainer
             return ok;
         }
 
+        // 选中尸体（或已死亡单位），不限阵营
+        public static List<Pawn> DeadSelected()
+        {
+            var r = new List<Pawn>();
+            var seen = new HashSet<Pawn>();
+            try
+            {
+                if (Find.Selector != null)
+                    foreach (object o in Find.Selector.SelectedObjects)
+                    {
+                        Pawn p = null;
+                        if (o is Corpse c) p = c.InnerPawn;
+                        else if (o is Pawn pp && pp.Dead) p = pp;
+                        if (p != null && p.Dead && seen.Add(p)) r.Add(p);
+                    }
+            }
+            catch { }
+            return r;
+        }
+
+        // 非我方单位复活后自动打晕（否则敌人会立刻站起来开打，无法逮捕）
+        public static void DownOutsiders(List<Pawn> list)
+        {
+            foreach (Pawn p in list)
+            {
+                try
+                {
+                    if (p == null || p.Dead || p.Downed) continue;
+                    if (IsOursDead(p)) continue;
+                    HealthUtility.DamageUntilDowned(p);
+                    Log.Message("[PannyTrainer] 已打晕非我方单位 " + (p.LabelShort ?? "?") + "（可逮捕）");
+                }
+                catch (Exception e)
+                {
+                    Log.Warning("[PannyTrainer] 打晕失败: " + e.Message);
+                }
+            }
+        }
+
         public static void Heal(List<Pawn> list)
         {
             int colonists = 0, prisoners = 0, animals = 0, others = 0, events = 0;
@@ -213,7 +252,7 @@ namespace PannyTrainer
             closeOnClickedOutside = true;
         }
 
-        public override Vector2 InitialSize => new Vector2(470f, 520f);
+        public override Vector2 InitialSize => new Vector2(470f, 590f);
 
         public override void DoWindowContents(Rect inRect)
         {
@@ -257,6 +296,24 @@ namespace PannyTrainer
             else
             {
                 l.Label("  没有阵亡的我方单位。");
+            }
+            l.Gap(8f);
+            var sel = HealUtil.DeadSelected();
+            if (sel.Count > 0)
+            {
+                if (l.ButtonText("复活选中的对象（" + sel.Count + "）"))
+                {
+                    int n = HealUtil.Revive(sel);
+                    HealUtil.DownOutsiders(sel);
+                    Messages.Message("PannyTrainer：已复活 " + n + " 名单位。非我方单位已自动打晕，可直接逮捕。",
+                        MessageTypeDefOf.PositiveEvent, false);
+                    Close();
+                    return;
+                }
+            }
+            else
+            {
+                l.Label("  提示：先点击选中一具尸体，再打开本面板，可复活任意单位（含敌人）。");
             }
             l.Gap(8f);
             int fTotal, fNeed;
