@@ -13,6 +13,7 @@ namespace PannyTrainer
     {
         static HealBoot()
         {
+            TrainerSettings.Load();
             var h = new Harmony("panny.trainer");
             h.Patch(AccessTools.Method(typeof(Game), "FinalizeInit"),
                 postfix: new HarmonyMethod(typeof(HealBoot), nameof(AddComponent)));
@@ -24,6 +25,8 @@ namespace PannyTrainer
         {
             if (!__instance.components.OfType<HealComponent>().Any())
                 __instance.components.Add(new HealComponent(__instance));
+            if (!__instance.components.OfType<InfinitePowerComponent>().Any())
+                __instance.components.Add(new InfinitePowerComponent(__instance));
         }
     }
 
@@ -37,7 +40,7 @@ namespace PannyTrainer
             if (kb == null || !kb.JustPressed) return;
             try
             {
-                Find.WindowStack.Add(new Dialog_HealScope());
+                Find.WindowStack.Add(new Dialog_Trainer());
             }
             catch (Exception e)
             {
@@ -237,130 +240,6 @@ namespace PannyTrainer
             if (others > 0) msg += " / 其他 " + others;
             msg += "；处理健康条目 " + events + " 条。";
             Messages.Message(msg, MessageTypeDefOf.PositiveEvent, false);
-        }
-    }
-
-    public class Dialog_HealScope : Window
-    {
-        public Dialog_HealScope()
-        {
-            doCloseX = true;
-            absorbInputAroundWindow = true;
-            closeOnClickedOutside = true;
-        }
-
-        public override Vector2 InitialSize => new Vector2(470f, 590f);
-
-        // 窗口内容每帧都要重算（本引擎每帧送 Layout + Repaint）。
-        // 全图扫描与反射不能每帧做，缓存 15 tick（约 0.25 秒）；暂停时 tick 不前进，正好不浪费。
-        int _cacheTick = int.MinValue;
-        List<Pawn> _dead;
-        List<Pawn> _selDead;
-        int _fTotal, _fNeed;
-
-        void RefreshCache()
-        {
-            bool hasTick = Find.TickManager != null;
-            int now = hasTick ? Find.TickManager.TicksGame : 0;
-            if (_dead != null && hasTick && now - _cacheTick < 15) return;
-            if (_dead != null && !hasTick) return;
-            _cacheTick = now;
-            _dead = HealUtil.DeadOurs();
-            _selDead = HealUtil.DeadSelected();
-            FuelUtil.Count(out _fTotal, out _fNeed);
-        }
-
-        public override void DoWindowContents(Rect inRect)
-        {
-            var l = new Listing_Standard();
-            l.Begin(inRect);
-            Text.Font = GameFont.Medium;
-            l.Label("恢复范围");
-            Text.Font = GameFont.Small;
-            l.Gap(8f);
-
-            var sel = HealUtil.Selected();
-            var all = HealUtil.ColonistsAllMaps();
-            var cur = HealUtil.ColonistsCurrentMap();
-            RefreshCache();
-
-            if (l.ButtonText("仅选中的单位（" + sel.Count + "）"))
-            {
-                if (sel.Count == 0) Messages.Message("没有选中任何可用单位。", MessageTypeDefOf.RejectInput, false);
-                else { HealUtil.Heal(sel); Close(); }
-                return;
-            }
-            if (l.ButtonText("全部我方单位·所有地图（" + all.Count + "）"))
-            {
-                HealUtil.Heal(all); Close(); return;
-            }
-            if (l.ButtonText("我方单位·当前地图（" + cur.Count + "）"))
-            {
-                HealUtil.Heal(cur); Close(); return;
-            }
-            l.Gap(8f);
-            var dead = _dead;
-            if (dead.Count > 0)
-            {
-                if (l.ButtonText("复活我方阵亡单位（" + dead.Count + "）"))
-                {
-                    int n = HealUtil.Revive(dead);
-                    Messages.Message("PannyTrainer：已复活 " + n + " 名单位。", MessageTypeDefOf.PositiveEvent, false);
-                    Close();
-                    return;
-                }
-            }
-            else
-            {
-                l.Label("  没有阵亡的我方单位。");
-            }
-            l.Gap(8f);
-            var selDead = _selDead;
-            if (selDead.Count > 0)
-            {
-                if (l.ButtonText("复活选中的对象（" + selDead.Count + "）"))
-                {
-                    int n = HealUtil.Revive(selDead);
-                    HealUtil.DownOutsiders(selDead);
-                    Messages.Message("PannyTrainer：已复活 " + n + " 名单位。非我方单位已自动打晕，可直接逮捕。",
-                        MessageTypeDefOf.PositiveEvent, false);
-                    Close();
-                    return;
-                }
-            }
-            else
-            {
-                l.Label("  提示：先点击选中一具尸体，再打开本面板，可复活任意单位（含敌人）。");
-            }
-            l.Gap(8f);
-            int fTotal = _fTotal, fNeed = _fNeed;
-            if (l.ButtonText("加满我方载具燃料（未满 " + fNeed + " / 共 " + fTotal + "）"))
-            {
-                int n = FuelUtil.FillAll();
-                Messages.Message("PannyTrainer：已加满 " + n + " 个燃料组件。", MessageTypeDefOf.PositiveEvent, false);
-                Close();
-                return;
-            }
-            l.Gap(6f);
-            if (l.ButtonText("白天光照：" + (VisualDaylight.Enabled ? "开（点此关闭）" : "关（点此开启）")))
-            {
-                VisualDaylight.Toggle();
-            }
-            l.Gap(6f);
-            if (l.ButtonText("写入诊断日志"))
-            {
-                Log.Message(FuelUtil.DiagnosticLine());
-                Log.Message(FuelUtil.DumpSelected());
-                Log.Message(FuelUtil.ListAll());
-                Messages.Message("PannyTrainer：诊断信息已写入 Player.log", MessageTypeDefOf.TaskCompletion, false);
-            }
-            l.Gap(10f);
-            if (l.ButtonText("取消")) Close();
-            l.Gap(6f);
-            Text.Font = GameFont.Tiny;
-            l.Label("范围说明：我方 = 殖民者、囚犯、奴隶、以及属于你的动物。不包含野生动物、访客与敌对单位。");
-            l.End();
-            Text.Font = GameFont.Small;
         }
     }
 }

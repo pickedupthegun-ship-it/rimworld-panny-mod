@@ -1,0 +1,56 @@
+using System;
+using System.Globalization;
+using System.IO;
+using UnityEngine;
+using Verse;
+
+namespace PannyTrainer
+{
+    // 统一设置存储（键值对）。以后新增开关只需往 Save/Load 里加一行。
+    // 与白天光照的旧文件分开，避免破坏已有配置。
+    public static class TrainerSettings
+    {
+        public static bool InfinitePower;
+
+        static string FilePath =>
+            Path.Combine(Application.persistentDataPath, "PannyTrainer_Settings.txt");
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return;
+                foreach (string line in File.ReadAllLines(FilePath))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    if (key == "InfinitePower") InfinitePower = val == "1";
+                }
+                Log.Message("[PannyTrainer] 设置已读取：无限电力=" + (InfinitePower ? "开" : "关"));
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 读取设置失败: " + e.Message);
+            }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(FilePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllLines(FilePath, new[]
+                {
+                    "InfinitePower=" + (InfinitePower ? "1" : "0")
+                });
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 保存设置失败: " + e.Message);
+            }
+        }
+    }
+}
