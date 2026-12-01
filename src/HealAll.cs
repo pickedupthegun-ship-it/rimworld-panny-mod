@@ -34,8 +34,30 @@ namespace PannyTrainer
     {
         public HealComponent(Game g) { }
 
+        // 诊断钩子：存在该文件时，进入游戏后自动打开一次功能窗口。
+        // 用途是在无法模拟按键的环境里验证界面（自动化测试）。
+        // 平时删除该文件即可，不影响正常使用。
+        static bool _autoOpened;
+        static string AutoOpenFile =>
+            System.IO.Path.Combine(Application.persistentDataPath, "PannyTrainer_OpenWindow.txt");
+
         public override void GameComponentUpdate()
         {
+            if (!_autoOpened)
+            {
+                try
+                {
+                    if (System.IO.File.Exists(AutoOpenFile))
+                    {
+                        _autoOpened = true;
+                        Find.WindowStack.Add(new Dialog_Trainer());
+                        Log.Message("[PannyTrainer] 诊断钩子：已自动打开功能窗口");
+                        return;
+                    }
+                }
+                catch (Exception e) { Log.Warning("[PannyTrainer] 诊断钩子失败: " + e.Message); }
+            }
+
             var kb = DefDatabase<KeyBindingDef>.GetNamed("Panny_HealAll", false);
             if (kb == null || !kb.JustPressed) return;
             try
