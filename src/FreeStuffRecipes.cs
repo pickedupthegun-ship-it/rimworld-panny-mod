@@ -123,15 +123,13 @@ namespace PannyTrainer
 
     public static class Patch_IngredientOrder
     {
-        // 原逻辑：productHasIngredientStuff 时直接取 recipe.ingredients[0] → 索引越界
-        public static bool Prefix(Bill bill, List<Thing> ingredientsOrdered, ref List<Thing> __result)
+        // 原签名：static void MakeIngredientsListInProcessingOrder(Bill bill, List<IngredientCount> ingredientsOrdered)
+        // 原逻辑：productHasIngredientStuff 时直接取 recipe.ingredients[0] → 材料被清空后会索引越界
+        public static bool Prefix(Bill bill, List<IngredientCount> ingredientsOrdered)
         {
             RecipeDef r = bill?.recipe;
             if (r != null && (r.ingredients == null || r.ingredients.Count == 0))
-            {
-                __result = ingredientsOrdered ?? new List<Thing>();
-                return false;
-            }
+                return false;   // 无材料则无需排序，直接跳过
             return true;
         }
     }
