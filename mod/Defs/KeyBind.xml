@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <KeyBindingDef>
+    <defName>Panny_HealAll</defName>
+    <label>Panny修改器：全员满状态</label>
+    <category>Game</category>
+    <defaultKeyCodeA>Delete</defaultKeyCodeA>
+  </KeyBindingDef>
+</Defs>

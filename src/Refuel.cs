@@ -263,7 +263,7 @@ namespace PannyTrainer
                 }
                 foreach (Map mm in Find.Maps)
                     foreach (Thing t in mm.listerThings.AllThings)
-                        if (t is Corpse c && c.InnerPawn != null && HealUtil.IsOursDead(c.InnerPawn)) dead++;
+                        if (t is Corpse c && c.InnerPawn != null && HealUtil.BelongsToPlayer(c.InnerPawn)) dead++;
                 sb.Append(" | 当前地图 殖民者=").Append(col).Append(" 囚犯=").Append(pri).Append(" 动物=").Append(ani);
                 sb.Append(" | 待复活=").Append(dead);
             }
