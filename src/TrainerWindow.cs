@@ -201,10 +201,11 @@ namespace PannyTrainer
             Text.Font = GameFont.Small;
             l.Gap(8f);
 
-            bool before = TrainerSettings.InfinitePower;
-            l.CheckboxLabeled("无限电力（我方电池持续充满）", ref TrainerSettings.InfinitePower);
-            if (before != TrainerSettings.InfinitePower)
+            // 不用 CheckboxLabeled：本引擎缺少复选框贴图，会渲染成红色叉号。
+            // 统一改用按钮切换，和白天光照的交互保持一致。
+            if (l.ButtonText("无限电力：" + (TrainerSettings.InfinitePower ? "开（点此关闭）" : "关（点此开启）")))
             {
+                TrainerSettings.InfinitePower = !TrainerSettings.InfinitePower;
                 TrainerSettings.Save();
                 Log.Message("[PannyTrainer] 无限电力：" + (TrainerSettings.InfinitePower ? "开" : "关"));
             }
