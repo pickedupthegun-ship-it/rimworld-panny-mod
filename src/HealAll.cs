@@ -16,17 +16,9 @@ namespace PannyTrainer
             var h = new Harmony("panny.trainer");
             h.Patch(AccessTools.Method(typeof(Game), "FinalizeInit"),
                 postfix: new HarmonyMethod(typeof(HealBoot), nameof(AddComponent)));
-            // 特性式补丁（[HarmonyPatch]）必须显式 PatchAll 才会注册。
-            // 用 try/catch 兜底：单个补丁签名不匹配不应拖垮整个静态构造（曾导致 Delete 窗口一起失效）。
-            try
-            {
-                h.PatchAll(typeof(HealBoot).Assembly);
-                Log.Message("[PannyTrainer] Harmony 补丁注册完成（含上帝模式拆解免掉落）。");
-            }
-            catch (System.Exception e)
-            {
-                Log.Error("[PannyTrainer] Harmony 补丁注册失败（其它功能不受影响）: " + e.Message);
-            }
+            // 项目约定：补丁一律手动注册，不使用 [HarmonyPatch] 特性 + PatchAll。
+            // 原因见交接包 §6 B2：两种方式混用必然重复注册；且 PatchAll 一处失败会连累后续全部静默失效。
+            Log.Message("[PannyTrainer] 主窗口补丁注册完成。");
         }
         private static void AddComponent(Game __instance)
         {
@@ -74,13 +66,19 @@ namespace PannyTrainer
             return r;
         }
 
-        public static bool IsOurs(Pawn p)
+        // 阵营判定（不看生死状态）：殖民者、囚犯、奴隶、属于玩家的动物
+        public static bool BelongsToPlayer(Pawn p)
         {
-            if (!Usable(p)) return false;
+            if (p == null) return false;
             if (p.IsColonistPlayerControlled) return true;
             if (p.IsPrisonerOfColony || p.IsSlaveOfColony) return true;
             if (p.RaceProps != null && p.RaceProps.Animal && p.Faction == Faction.OfPlayer) return true;
             return false;
+        }
+
+        public static bool IsOurs(Pawn p)
+        {
+            return Usable(p) && BelongsToPlayer(p);
         }
 
         public static List<Pawn> OurPawns(Func<Map, IEnumerable<Pawn>> source)
@@ -112,24 +110,16 @@ namespace PannyTrainer
             return r;
         }
 
-        public static bool IsOursDead(Pawn p)
-        {
-            if (p == null) return false;
-            if (p.IsColonistPlayerControlled) return true;
-            if (p.IsPrisonerOfColony || p.IsSlaveOfColony) return true;
-            if (p.RaceProps != null && p.RaceProps.Animal && p.Faction == Faction.OfPlayer) return true;
-            return false;
-        }
-
         public static List<Pawn> DeadOurs()
         {
             var r = new List<Pawn>();
             var seen = new HashSet<Pawn>();
             try
             {
+                // 只查尸体分组，不遍历地图上全部物体（后者在成熟存档里是几万条）
                 foreach (Map m in Find.Maps)
-                    foreach (Thing t in m.listerThings.AllThings)
-                        if (t is Corpse c && c.InnerPawn != null && IsOursDead(c.InnerPawn) && seen.Add(c.InnerPawn))
+                    foreach (Thing t in m.listerThings.ThingsInGroup(ThingRequestGroup.Corpse))
+                        if (t is Corpse c && c.InnerPawn != null && BelongsToPlayer(c.InnerPawn) && seen.Add(c.InnerPawn))
                             r.Add(c.InnerPawn);
             }
             catch { }
@@ -137,7 +127,7 @@ namespace PannyTrainer
             {
                 if (Find.WorldPawns != null)
                     foreach (Pawn p in Find.WorldPawns.AllPawnsDead)
-                        if (IsOursDead(p) && seen.Add(p)) r.Add(p);
+                        if (BelongsToPlayer(p) && seen.Add(p)) r.Add(p);
             }
             catch { }
             return r;
@@ -154,6 +144,9 @@ namespace PannyTrainer
                     if (!p.Dead)
                     {
                         ok++;
+                        // 尸体已不在地图（只剩 WorldPawns 记录）时可能没有落点，明确告知而不是静默
+                        if (!p.Spawned && p.Map == null)
+                            Log.Warning("[PannyTrainer] " + (p.LabelShort ?? "?") + " 已复活但未出现在地图上（原尸体可能已消失）");
                         Heal(new List<Pawn> { p });
                     }
                 }
@@ -193,7 +186,7 @@ namespace PannyTrainer
                 try
                 {
                     if (p == null || p.Dead || p.Downed) continue;
-                    if (IsOursDead(p)) continue;
+                    if (BelongsToPlayer(p)) continue;
                     HealthUtility.DamageUntilDowned(p);
                     Log.Message("[PannyTrainer] 已打晕非我方单位 " + (p.LabelShort ?? "?") + "（可逮捕）");
                 }
@@ -214,7 +207,11 @@ namespace PannyTrainer
                     var hs = p.health.hediffSet;
                     foreach (Hediff h in hs.hediffs.ToList())
                     {
-                        if (h is Hediff_Pregnant) continue;
+                        if (h == null) continue;
+                        // 只清"伤病"，保留"资产"：这三类是玩家花资源换来的，删了不可逆
+                        if (h is Hediff_Pregnant) continue;   // 怀孕
+                        if (h is Hediff_Implant) continue;    // 仿生体/植入物
+                        if (h is Hediff_Psylink) continue;    // 灵能等级（等级存在 hediff 上）
                         p.health.RemoveHediff(h);
                         events++;
                     }
@@ -254,6 +251,25 @@ namespace PannyTrainer
 
         public override Vector2 InitialSize => new Vector2(470f, 590f);
 
+        // 窗口内容每帧都要重算（本引擎每帧送 Layout + Repaint）。
+        // 全图扫描与反射不能每帧做，缓存 15 tick（约 0.25 秒）；暂停时 tick 不前进，正好不浪费。
+        int _cacheTick = int.MinValue;
+        List<Pawn> _dead;
+        List<Pawn> _selDead;
+        int _fTotal, _fNeed;
+
+        void RefreshCache()
+        {
+            bool hasTick = Find.TickManager != null;
+            int now = hasTick ? Find.TickManager.TicksGame : 0;
+            if (_dead != null && hasTick && now - _cacheTick < 15) return;
+            if (_dead != null && !hasTick) return;
+            _cacheTick = now;
+            _dead = HealUtil.DeadOurs();
+            _selDead = HealUtil.DeadSelected();
+            FuelUtil.Count(out _fTotal, out _fNeed);
+        }
+
         public override void DoWindowContents(Rect inRect)
         {
             var l = new Listing_Standard();
@@ -266,6 +282,7 @@ namespace PannyTrainer
             var sel = HealUtil.Selected();
             var all = HealUtil.ColonistsAllMaps();
             var cur = HealUtil.ColonistsCurrentMap();
+            RefreshCache();
 
             if (l.ButtonText("仅选中的单位（" + sel.Count + "）"))
             {
@@ -282,7 +299,7 @@ namespace PannyTrainer
                 HealUtil.Heal(cur); Close(); return;
             }
             l.Gap(8f);
-            var dead = HealUtil.DeadOurs();
+            var dead = _dead;
             if (dead.Count > 0)
             {
                 if (l.ButtonText("复活我方阵亡单位（" + dead.Count + "）"))
@@ -298,7 +315,7 @@ namespace PannyTrainer
                 l.Label("  没有阵亡的我方单位。");
             }
             l.Gap(8f);
-            var selDead = HealUtil.DeadSelected();
+            var selDead = _selDead;
             if (selDead.Count > 0)
             {
                 if (l.ButtonText("复活选中的对象（" + selDead.Count + "）"))
@@ -316,8 +333,7 @@ namespace PannyTrainer
                 l.Label("  提示：先点击选中一具尸体，再打开本面板，可复活任意单位（含敌人）。");
             }
             l.Gap(8f);
-            int fTotal, fNeed;
-            FuelUtil.Count(out fTotal, out fNeed);
+            int fTotal = _fTotal, fNeed = _fNeed;
             if (l.ButtonText("加满我方载具燃料（未满 " + fNeed + " / 共 " + fTotal + "）"))
             {
                 int n = FuelUtil.FillAll();
@@ -343,6 +359,7 @@ namespace PannyTrainer
             l.Gap(6f);
             Text.Font = GameFont.Tiny;
             l.Label("范围说明：我方 = 殖民者、囚犯、奴隶、以及属于你的动物。不包含野生动物、访客与敌对单位。");
+            l.End();
             Text.Font = GameFont.Small;
         }
     }

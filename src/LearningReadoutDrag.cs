@@ -93,9 +93,13 @@ namespace PannyTrainer
         // 收不到 MouseDown/MouseDrag，所以直接读系统鼠标状态。
         static Vector2 ToGui(Vector3 pm)
         {
+            return new Vector2(pm.x / UIScale(), (Screen.height - pm.y) / UIScale());
+        }
+
+        static float UIScale()
+        {
             float scale = Prefs.UIScale;
-            if (scale <= 0.01f) scale = 1f;
-            return new Vector2(pm.x / scale, (Screen.height - pm.y) / scale);
+            return scale <= 0.01f ? 1f : scale;
         }
 
         public static void Prefix(LearningReadout __instance)
@@ -108,6 +112,14 @@ namespace PannyTrainer
             bool down = Input.GetMouseButtonDown(0);
             bool hold = Input.GetMouseButton(0);
             bool up = Input.GetMouseButtonUp(0);
+
+            // 兜底：若面板在拖动途中被隐藏，本方法不再被调用 → 收不到 MouseUp →
+            // dragging 会永久为真，之后任何一次按住鼠标面板都会跟着光标跑。
+            if (LRDrag.dragging && !hold)
+            {
+                LRDrag.dragging = false;
+                LRDrag.Save();
+            }
 
             // 拖动把手：标题栏（顶部 32 像素），右侧留 50 像素避开 + 按钮
             var handle = new Rect(rect.x, rect.y, rect.width - 50f, 32f);
@@ -122,12 +134,16 @@ namespace PannyTrainer
             {
                 var next = LRDrag.offsetStart + (mp - LRDrag.dragStart);
 
-                // 边界限制：面板至少 60 像素横向可见，标题栏纵向不越界
+                // 边界限制：面板至少 60 像素横向可见，标题栏纵向不越界。
+                // rect 与鼠标都是 GUI 坐标，边界也必须换算到 GUI 坐标再比较；
+                // 直接用 Screen.width（物理像素）在 UIScale != 1 时会算错。
                 var basePos = new Vector2(rect.x - LRDrag.offset.x, rect.y - LRDrag.offset.y);
+                float sw = Screen.width / UIScale();
+                float sh = Screen.height / UIScale();
                 float minX = -(basePos.x + rect.width - 60f);
-                float maxX = Screen.width - 60f - basePos.x;
+                float maxX = sw - 60f - basePos.x;
                 float minY = -basePos.y;
-                float maxY = Screen.height - 40f - basePos.y;
+                float maxY = sh - 40f - basePos.y;
                 if (minX > maxX) { float t = minX; minX = maxX; maxX = t; }
                 if (minY > maxY) { float t = minY; minY = maxY; maxY = t; }
 
@@ -171,6 +187,9 @@ namespace PannyTrainer
                     ins.operand is FieldInfo fi && fi.Name == "windowRect")
                 {
                     hits++;
+                    // 只对第一处写入叠加偏移。若游戏更新后出现多处写入，每处都加一次
+                    // 会让面板按倍数飞出屏幕，宁可只偏移一次并告警。
+                    if (hits > 1) continue;
                     yield return new CodeInstruction(OpCodes.Ldarg_0);
                     yield return new CodeInstruction(OpCodes.Ldarg_0);
                     yield return new CodeInstruction(OpCodes.Ldfld, windowRectField);
@@ -187,6 +206,8 @@ namespace PannyTrainer
                 }
             }
 
+            if (hits > 1)
+                Log.Warning("[PannyTrainer] 教学助手拖动：windowRect 写入点 = " + hits + "，仅对第一处应用偏移");
             Log.Message("[PannyTrainer] 教学助手拖动 Transpiler 插入点数量 = " + hits);
         }
     }

@@ -13,13 +13,14 @@ namespace PannyTrainer
     {
         static Boot()
         {
-            int cleared = 0, zeroed = 0, skipped = 0;
+            int cleared = 0, zeroed = 0, skipped = 0, kept = 0;
             List<RecipeDef> all = DefDatabase<RecipeDef>.AllDefsListForReading;
             foreach (RecipeDef r in all)
             {
                 // 先用原材料表记下"兜底材质"，再清空材料；否则衣服/武器会因为
                 // 取不到材质而索引越界（反汇编核实：Toils_Recipe.CalculateDominantIngredient 里 ingredients[0]）
-                FreeStuff.Record(r);
+                // 返回 false = 这条配方给不出兜底材质，必须保留材料
+                bool canFree = FreeStuff.Record(r);
 
                 // 仅以下配方保留材料（这些不是"制作"，材料是药物/药品本体，且代码里直接取 ingredients[0]）：
                 //  - IsSurgery            手术：第一个材料是药；Bill_Medical.PawnAllowedToStartAnew 取 ingredients[0]
@@ -28,12 +29,18 @@ namespace PannyTrainer
                 {
                     skipped++;
                 }
+                else if (!canFree)
+                {
+                    kept++;
+                }
                 else if (r.ingredients != null && r.ingredients.Count > 0)
                 {
                     r.ingredients.Clear();
                     cleared++;
                 }
 
+                // 工时清零对所有配方生效（含手术/用药）：这是刻意选择——本 Mod 的定位是"到场即完成"，
+                // 保留材料是为了不破坏成功率逻辑，不是为了保留等待时间。若只想免制作工时，把这段挪进 canFree 分支。
                 if (r.workAmount > 0f)
                 {
                     r.workAmount = 0f;
@@ -42,7 +49,8 @@ namespace PannyTrainer
             }
             IncidentDef sc = DefDatabase<IncidentDef>.GetNamedSilentFail("ShortCircuit");
             Log.Message("[PannyTrainer] 短路事件自检: " + (sc == null ? "ShortCircuit 已移除 ✓" : "ShortCircuit 仍存在 ✗（XML 补丁未生效）"));
-            Log.Message("[PannyTrainer] 完成：免材料配方 " + cleared + " 个，保留材料 " + skipped + " 个，工时清零 " + zeroed
+            Log.Message("[PannyTrainer] 完成：免材料配方 " + cleared + " 个，保留材料 " + skipped + " 个（手术/用药），"
+                        + "因缺兜底材质保留 " + kept + " 个，工时清零 " + zeroed
                         + " 个，兜底材质 " + FreeStuff.Fallback.Count + " 个，共 " + all.Count + " 个配方。costList 未改动，市场价保留。");
         }
     }

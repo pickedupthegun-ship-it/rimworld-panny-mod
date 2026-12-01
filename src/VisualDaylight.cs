@@ -53,6 +53,18 @@ namespace PannyTrainer
             Enabled = !Enabled;
             Save();
 
+            // 关闭时必须主动把全屏色调还原。原方法 SkyManagerUpdate 每帧会重设颜色，
+            // 但游戏暂停时它不执行 —— 只靠它的话，暂停状态下画面会一直留在白色。
+            if (!Enabled)
+            {
+                try
+                {
+                    if (MatBases.LightOverlay != null)
+                        MatBases.LightOverlay.color = Patch_SkyTint.LastSkyColor;
+                }
+                catch (Exception e) { Log.Warning("[PannyTrainer] 还原全屏色调失败: " + e.Message); }
+            }
+
             // 关键：光照会被烘焙成贴图缓存，不强制重绘会出现黑块/高亮残留、且无法恢复
             try
             {
@@ -135,11 +147,16 @@ namespace PannyTrainer
     // 夜晚还有一层"全屏色调"（MatBases.LightOverlay.color 由天空亮度决定），一起中和掉
     public static class Patch_SkyTint
     {
+        // 记录原方法刚写入的真实天空色（在覆盖成白色之前取），关闭时用它还原
+        public static Color LastSkyColor = Color.white;
+
         public static void Postfix()
         {
             if (!VisualDaylight.Enabled) return;
             var m = MatBases.LightOverlay;
-            if (m != null) m.color = Color.white;
+            if (m == null) return;
+            LastSkyColor = m.color;   // 此刻是 SkyManagerUpdate 刚写入的值
+            m.color = Color.white;
         }
     }
 }

@@ -16,11 +16,16 @@ namespace PannyTrainer
         public static readonly Dictionary<RecipeDef, ThingDef> Fallback = new Dictionary<RecipeDef, ThingDef>();
         static readonly Dictionary<ThingDef, Thing> cache = new Dictionary<ThingDef, Thing>();
 
-        // 记录配方的兜底材质（必须在清空 ingredients 之前调用）
-        public static void Record(RecipeDef r)
+        // 记录配方的兜底材质（必须在清空 ingredients 之前调用）。
+        // 返回值 = 这条配方是否可以安全地清空材料。
+        // 反汇编依据（Verse.AI.Toils_Recipe.CalculateDominantIngredient）：
+        //   材料列表为空时，若 recipe.productHasIngredientStuff 为真，原方法会直接 return ingredients[0] → 越界异常。
+        //   所以"产品材质来自材料"的配方一旦给不出兜底材质，就必须保留材料，不能放行。
+        public static bool Record(RecipeDef r)
         {
-            if (r == null || r.ingredients == null || r.ingredients.Count == 0) return;
-            if (!r.productHasIngredientStuff && !r.UsesUnfinishedThing) return;
+            if (r == null || r.ingredients == null || r.ingredients.Count == 0) return true;
+            // 只有"产品材质来自材料"或"有未完成品"的配方才需要材质兜底；其余配方空列表也安全
+            if (!r.productHasIngredientStuff && !r.UsesUnfinishedThing) return true;
             try
             {
                 ThingDef d = null;
@@ -28,7 +33,7 @@ namespace PannyTrainer
                 if (f != null)
                 {
                     d = f.BestThingRequest.singleDef;
-                    if (d == null)
+                    if (d == null && f.AllowedThingDefs != null)
                     {
                         foreach (ThingDef ad in f.AllowedThingDefs)
                         {
@@ -36,11 +41,18 @@ namespace PannyTrainer
                         }
                     }
                 }
-                if (d != null) Fallback[r] = d;
+                if (d != null) { Fallback[r] = d; return true; }
+                if (r.productHasIngredientStuff)
+                {
+                    Log.Warning("[PannyTrainer] 配方 " + r.defName + " 需要产品材质但找不到兜底，保留材料以免越界");
+                    return false;
+                }
+                return true;   // 仅"未完成品"的配方（如餐食）：空列表不会走到 ingredients[0]
             }
             catch (Exception e)
             {
                 Log.Warning("[PannyTrainer] 记录兜底材质失败 " + r.defName + ": " + e.Message);
+                return !r.productHasIngredientStuff;
             }
         }
 
@@ -51,7 +63,9 @@ namespace PannyTrainer
             return Fallback.TryGetValue(r, out d) ? d : null;
         }
 
-        // 虚拟材质对象：同一材质复用同一个实例，不 spawn
+        // 虚拟材质对象：同一材质复用同一个实例，不 spawn。
+        // 契约：返回的对象是只读的，调用方只能读 .def，禁止修改字段、stackCount 或 Destroy()，
+        //       否则会污染之后所有复用该实例的配方。
         public static Thing Synth(ThingDef stuff)
         {
             if (stuff == null) return null;

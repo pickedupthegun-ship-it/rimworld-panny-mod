@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <!--
+    目标：删除 Zzzt 随机短路事件（IncidentDef ShortCircuit）。
+
+    事实更正（2026-12-01 反汇编核实）：
+    雨天「无屋顶电器短路」是另一条独立路径，走
+    SteadyEnvironmentEffects.RollForRainFire -> ShortCircuitUtility.TryShortCircuitInRain，
+    与 IncidentDef 无关，删 Def 管不到它。
+    那条路径由 PannyTrainer.dll 的「居住区禁爆」补丁拦截（日志：居住区禁爆补丁已注册，方法数=5/5）。
+
+    注意：这里不使用 PatchOperationSequence + success=Always，
+    因为那会把失败静默，无法从日志判断是否生效。裸 Remove 匹配不到会明确报错。
+  -->
+  <Operation Class="PatchOperationRemove">
+    <xpath>/Defs/IncidentDef[defName="ShortCircuit"]</xpath>
+  </Operation>
+</Patch>
