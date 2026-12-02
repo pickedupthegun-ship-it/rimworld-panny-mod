@@ -24,7 +24,11 @@ namespace PannyTrainer
                 Log.Message("[PannyTrainer] 炮塔自动补弹已生效（每 60 tick 补满一次）");
             }
 
-            try { AmmoUtil.Fill(); }
+            try
+            {
+                AmmoUtil.Fill();
+                AmmoUtil.FillTurretFuel();
+            }
             catch (Exception e)
             {
                 if (logged)

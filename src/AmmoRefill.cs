@@ -19,6 +19,10 @@ namespace PannyTrainer
         static PropertyInfo _curMagCount;  // 当前弹匣内余弹
         static MethodInfo _reset;          // ResetAmmoCount(int)：设备弹并上满弹匣
 
+        // 某些炮塔把"弹药"做成燃料组件（CompRefuelable，比如 KT 炮塔烧钢当弹药）。
+        // CompRefuelable.Fuel 是只读属性，只能反射写它的私有字段 fuel。
+        static FieldInfo _turretFuelField;
+
         static void Resolve()
         {
             if (_resolved) return;
@@ -29,14 +33,17 @@ namespace PannyTrainer
                 if (_compType == null)
                 {
                     Log.Message("[PannyTrainer] 弹药模块：未找到 CombatExtended（未安装则忽略本功能）");
-                    return;
                 }
-                _magSize = _compType.GetProperty("MagSize", Flags);
-                _curMagCount = _compType.GetProperty("CurMagCount", Flags);
-                _reset = _compType.GetMethod("ResetAmmoCount", Flags, null, new[] { typeof(int) }, null);
-                Log.Message(string.Format(
-                    "[PannyTrainer] 弹药模块对接：MagSize={0} CurMagCount={1} ResetAmmoCount={2}",
-                    _magSize != null, _curMagCount != null, _reset != null));
+                else
+                {
+                    _magSize = _compType.GetProperty("MagSize", Flags);
+                    _curMagCount = _compType.GetProperty("CurMagCount", Flags);
+                    _reset = _compType.GetMethod("ResetAmmoCount", Flags, null, new[] { typeof(int) }, null);
+                    Log.Message(string.Format(
+                        "[PannyTrainer] 弹药模块对接：MagSize={0} CurMagCount={1} ResetAmmoCount={2}",
+                        _magSize != null, _curMagCount != null, _reset != null));
+                }
+                _turretFuelField = typeof(CompRefuelable).GetField("fuel", Flags);
             }
             catch (Exception e)
             {
@@ -49,7 +56,8 @@ namespace PannyTrainer
             get
             {
                 Resolve();
-                return _compType != null && _magSize != null && (_curMagCount != null || _reset != null);
+                return (_compType != null && _magSize != null && (_curMagCount != null || _reset != null))
+                       || _turretFuelField != null;
             }
         }
 
@@ -91,6 +99,54 @@ namespace PannyTrainer
                 if (twc != null && twc.Faction == Faction.OfPlayer) CollectFrom(twc, list);
             }
             return list;
+        }
+
+        // 判断该燃料组件是不是"弹药当燃料"：炮塔本体，或标签里带 ammo/弹药
+        static bool IsAmmoFuel(Thing t, CompRefuelable f)
+        {
+            if (t is Building_TurretGun) return true;
+            if (t.def != null && t.def.building != null && t.def.building.IsTurret) return true;
+            string a = f.Props.fuelLabel, b = f.Props.fuelGizmoLabel, c = f.Props.outOfFuelMessage;
+            return ContainsAmmoWord(a) || ContainsAmmoWord(b) || ContainsAmmoWord(c);
+        }
+
+        static bool ContainsAmmoWord(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            s = s.ToLowerInvariant();
+            return s.Contains("ammo") || s.Contains("ammunition") || s.Contains("弹药");
+        }
+
+        // 补满当前地图我方炮塔的"燃料=弹药"；返回补满的数量
+        public static int FillTurretFuel()
+        {
+            Resolve();
+            if (_turretFuelField == null) return -1;
+
+            Map map = Find.CurrentMap;
+            if (map == null || map.listerThings == null) return 0;
+
+            int done = 0;
+            List<Thing> all = map.listerThings.AllThings;
+            for (int i = 0; i < all.Count; i++)
+            {
+                Thing t = all[i];
+                if (t == null || t.Faction != Faction.OfPlayer) continue;
+
+                CompRefuelable f = t.TryGetComp<CompRefuelable>();
+                if (f == null || !IsAmmoFuel(t, f)) continue;
+
+                try
+                {
+                    _turretFuelField.SetValue(f, f.Props.fuelCapacity);
+                    done++;
+                }
+                catch (Exception e)
+                {
+                    Log.WarningOnce("[PannyTrainer] 炮塔燃料补满失败: " + e.Message, 0x5A17C6);
+                }
+            }
+            return done;
         }
 
         // 返回补满的目标数量；-1 表示环境不支持
