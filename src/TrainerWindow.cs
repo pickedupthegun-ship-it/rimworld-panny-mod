@@ -169,11 +169,6 @@ namespace PannyTrainer
                     Messages.Message(string.Format("PannyTrainer：已补充弹药 —— 弹匣 {0} 个，燃料式炮塔 {1} 座。", n, m),
                         MessageTypeDefOf.PositiveEvent, false);
                 }
-                else
-                {
-                    Messages.Message("PannyTrainer：已为 " + n + " 个炮塔/武器补满弹药。",
-                        MessageTypeDefOf.PositiveEvent, false);
-                }
                 Close();
                 return;
             }
