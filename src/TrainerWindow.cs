@@ -149,6 +149,30 @@ namespace PannyTrainer
                 return;
             }
 
+            l.Gap(8f);
+            if (l.ButtonText("一键补充弹药（当前地图·炮塔与枪械）"))
+            {
+                int n = AmmoUtil.Fill();
+                int m = AmmoUtil.FillTurretFuel();
+                if (n < 0 && m < 0)
+                {
+                    Messages.Message("PannyTrainer：未检测到可对接的弹药系统。",
+                        MessageTypeDefOf.RejectInput, false);
+                }
+                else if (n == 0 && m == 0)
+                {
+                    Messages.Message("PannyTrainer：当前地图没有需要补弹的炮塔或武器。",
+                        MessageTypeDefOf.RejectInput, false);
+                }
+                else
+                {
+                    Messages.Message(string.Format("PannyTrainer：已补充弹药 —— 弹匣 {0} 个，燃料式炮塔 {1} 座。", n, m),
+                        MessageTypeDefOf.PositiveEvent, false);
+                }
+                Close();
+                return;
+            }
+
             l.Gap(10f);
             if (l.ButtonText("关闭窗口"))
             {
@@ -211,6 +235,17 @@ namespace PannyTrainer
             }
             Text.Font = GameFont.Tiny;
             l.Label("   需要基地至少有 1 块电池；每 30 tick 把电量补满，不做其它改动。");
+            Text.Font = GameFont.Small;
+            l.Gap(10f);
+
+            if (l.ButtonText("炮塔自动补弹：" + (TrainerSettings.AutoRefillAmmo ? "开（点此关闭）" : "关（点此开启）")))
+            {
+                TrainerSettings.AutoRefillAmmo = !TrainerSettings.AutoRefillAmmo;
+                TrainerSettings.Save();
+                Log.Message("[PannyTrainer] 炮塔自动补弹：" + (TrainerSettings.AutoRefillAmmo ? "开" : "关"));
+            }
+            Text.Font = GameFont.Tiny;
+            l.Label("   每 60 tick 把当前地图我方炮塔/枪械的弹匣补满，实现持续输出。");
             Text.Font = GameFont.Small;
             l.Gap(10f);
 

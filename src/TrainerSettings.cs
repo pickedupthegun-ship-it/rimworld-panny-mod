@@ -11,6 +11,7 @@ namespace PannyTrainer
     public static class TrainerSettings
     {
         public static bool InfinitePower;
+        public static bool AutoRefillAmmo;
 
         static string FilePath =>
             Path.Combine(Application.persistentDataPath, "PannyTrainer_Settings.txt");
@@ -27,6 +28,7 @@ namespace PannyTrainer
                     string key = line.Substring(0, eq).Trim();
                     string val = line.Substring(eq + 1).Trim();
                     if (key == "InfinitePower") InfinitePower = val == "1";
+                    if (key == "AutoRefillAmmo") AutoRefillAmmo = val == "1";
                 }
                 Log.Message("[PannyTrainer] 设置已读取：无限电力=" + (InfinitePower ? "开" : "关"));
             }
@@ -44,7 +46,8 @@ namespace PannyTrainer
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllLines(FilePath, new[]
                 {
-                    "InfinitePower=" + (InfinitePower ? "1" : "0")
+                    "InfinitePower=" + (InfinitePower ? "1" : "0"),
+                    "AutoRefillAmmo=" + (AutoRefillAmmo ? "1" : "0")
                 });
             }
             catch (Exception e)
