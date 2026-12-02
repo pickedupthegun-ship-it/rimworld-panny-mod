@@ -189,8 +189,9 @@ namespace PannyTrainer
                 }
             }
 
-            var view = new Rect(0f, 0f, outer.width - 18f, contentH);
-            Widgets.BeginScrollView(outer, ref _scroll, view);
+            var view = new Rect(0f, 0f, outer.width - 40f, contentH);
+            Widgets.BeginScrollView(outer, ref _scroll, view, true);
+            _scroll.x = 0f;   // 只允许上下滚动，避免横向漂移把按钮挤出画面
 
             float cy = 0f;
             for (int k = 0; k < KindNames.Length; k++)
