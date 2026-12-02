@@ -390,8 +390,9 @@ namespace PannyTrainer
             {
                 Map map = Find.CurrentMap;
                 if (map == null) return;
-                Cell cell = UI.MouseCell();
-                if (!map.ThingsInCell(cell).Empty())
+                IntVec3 cell = UI.MouseCell();
+                if (!cell.InBounds(map)) return;
+                if (map.thingGrid.ThingsListAt(cell).Count > 0)
                 {
                     Messages.Message("PannyTrainer：目标格上有东西，换个空地。", MessageTypeDefOf.RejectInput, false);
                     return;
