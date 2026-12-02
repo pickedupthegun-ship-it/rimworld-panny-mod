@@ -95,7 +95,7 @@ namespace PannyTrainer
         // 排序比较器（不用 lambda：这个工程的编译器对语句体 lambda 解析有问题）
         static int CompareEntries(Entry a, Entry b)
         {
-            if (a.kind != b.kind) return ((int)a.kind).CompareTo((int)b.kind));
+            if (a.kind != b.kind) return ((int)a.kind).CompareTo((int)b.kind);
             return string.Compare(NameOf(a.pawn), NameOf(b.pawn), StringComparison.Ordinal);
         }
 
