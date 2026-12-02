@@ -153,9 +153,14 @@ namespace PannyTrainer
             if (l.ButtonText("一键补充弹药（当前地图·炮塔与枪械）"))
             {
                 int n = AmmoUtil.Fill();
-                if (n == 0)
+                if (n < 0)
                 {
-                    Messages.Message("PannyTrainer：没有找到需要补弹的炮塔或武器（需要 CombatExtended）。",
+                    Messages.Message("PannyTrainer：未检测到 CombatExtended，无法补弹。",
+                        MessageTypeDefOf.RejectInput, false);
+                }
+                else if (n == 0)
+                {
+                    Messages.Message("PannyTrainer：当前地图没有需要补弹的炮塔或武器。",
                         MessageTypeDefOf.RejectInput, false);
                 }
                 else

@@ -8,14 +8,16 @@ namespace PannyTrainer
 {
     // 一键补充弹药：把地图上属于我方的、消耗弹药的炮塔/武器弹匣一次性填满。
     // 走反射访问 CombatExtended 的 CompAmmoUser，工程不直接引用 CE ——
-    // 这样没装 CE 的存档也不会因此报错，只是按钮点了提示"找不到目标"。
+    // 这样没装 CE 的存档也不会因此报错，只是提示"找不到目标"。
     public static class AmmoUtil
     {
+        const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
         static bool _resolved;
         static Type _compType;
-        static PropertyInfo _magSize;
-        static PropertyInfo _curMagCount;
-        static MethodInfo _reset;
+        static PropertyInfo _magSize;      // 弹匣容量
+        static PropertyInfo _curMagCount;  // 当前弹匣内余弹
+        static MethodInfo _reset;          // ResetAmmoCount(int)：设备弹并上满弹匣
 
         static void Resolve()
         {
@@ -24,11 +26,17 @@ namespace PannyTrainer
             try
             {
                 _compType = GenTypes.GetTypeInAnyAssembly("CombatExtended.CompAmmoUser");
-                if (_compType == null) return;
-                _magSize = _compType.GetProperty("MagSize");
-                _curMagCount = _compType.GetProperty("CurMagCount");
-                _reset = _compType.GetMethod("ResetAmmoCount", new[] { typeof(int) });
-                Log.Message("[PannyTrainer] 弹药模块初始化：" + (_reset != null ? "已对接 CombatExtended" : "CE 类型不完整"));
+                if (_compType == null)
+                {
+                    Log.Message("[PannyTrainer] 弹药模块：未找到 CombatExtended（未安装则忽略本功能）");
+                    return;
+                }
+                _magSize = _compType.GetProperty("MagSize", Flags);
+                _curMagCount = _compType.GetProperty("CurMagCount", Flags);
+                _reset = _compType.GetMethod("ResetAmmoCount", Flags, null, new[] { typeof(int) }, null);
+                Log.Message(string.Format(
+                    "[PannyTrainer] 弹药模块对接：MagSize={0} CurMagCount={1} ResetAmmoCount={2}",
+                    _magSize != null, _curMagCount != null, _reset != null));
             }
             catch (Exception e)
             {
@@ -36,7 +44,14 @@ namespace PannyTrainer
             }
         }
 
-        public static bool Supported { get { Resolve(); return _compType != null && _reset != null && _magSize != null; } }
+        public static bool Supported
+        {
+            get
+            {
+                Resolve();
+                return _compType != null && _magSize != null && (_curMagCount != null || _reset != null);
+            }
+        }
 
         static void CollectFrom(ThingWithComps thing, List<object> comps)
         {
@@ -64,7 +79,8 @@ namespace PannyTrainer
                 Thing t = all[i];
                 if (t == null) continue;
 
-                if (t is Pawn p)
+                Pawn p = t as Pawn;
+                if (p != null)
                 {
                     if (p.Faction == Faction.OfPlayer && p.equipment != null && p.equipment.Primary != null)
                         CollectFrom(p.equipment.Primary, list);
@@ -77,9 +93,11 @@ namespace PannyTrainer
             return list;
         }
 
-        // 返回补满的目标数量
+        // 返回补满的目标数量；-1 表示环境不支持
         public static int Fill()
         {
+            if (!Supported) return -1;
+
             List<object> comps = Targets();
             int done = 0;
             for (int i = 0; i < comps.Count; i++)
@@ -87,11 +105,20 @@ namespace PannyTrainer
                 try
                 {
                     object c = comps[i];
-                    int cap = Convert.ToInt32(_magSize.GetValue(c, null));
+                    object capObj = _magSize.GetValue(c, null);
+                    if (capObj == null) continue;
+                    int cap = Convert.ToInt32(capObj);
                     if (cap <= 0) continue;
 
-                    int reserve = Math.Max(cap * 10, 200);   // 备弹给足，保证持续输出
-                    _reset.Invoke(c, new object[] { reserve });
+                    if (_reset != null)
+                    {
+                        // 备弹给足，保证炮塔能持续输出；同时会把弹匣上满
+                        _reset.Invoke(c, new object[] { Math.Max(cap * 10, 200) });
+                    }
+                    else
+                    {
+                        _curMagCount.SetValue(c, cap, null);
+                    }
                     done++;
                 }
                 catch (Exception e)
