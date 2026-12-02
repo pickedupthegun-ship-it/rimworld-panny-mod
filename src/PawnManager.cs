@@ -8,6 +8,9 @@ namespace PannyTrainer
 {
     // 人员管理页：一张页面里管理当前地图所有单位（我方 / 奴隶 / 囚犯 / 客人 / 动物 / 敌人 / 尸体），
     // 行内直接操作，不用关窗口再开别的界面。我方置顶。
+    //
+    // 注意：这个移植版的 Listing_Standard 没有 CheckoutMiddleRow / MiddleRect，
+    // 所以这里手动画滚动区，自己控制每一行的位置。
     public static class PawnManager
     {
         public enum Kind { Ours, Slave, Prisoner, Guest, Animal, Enemy, Corpse }
@@ -16,6 +19,12 @@ namespace PannyTrainer
         {
             "我方人员", "奴隶", "囚犯", "客人/中立", "动物", "敌人", "尸体（我方）"
         };
+
+        const float RowH = 28f;
+        const float HeadH = 26f;
+        const float EquipH = 54f;
+        const float BtnW = 34f;
+        const float BtnH = 22f;
 
         public class Entry
         {
@@ -28,6 +37,7 @@ namespace PannyTrainer
         static int _cacheTick = int.MinValue;
         static string _search = "";
         static int _filter;                                   // 0 全部 1 我方 2 敌人
+        static Vector2 _scroll;
         static readonly HashSet<int> _collapsed = new HashSet<int>();
         static readonly HashSet<int> _expanded = new HashSet<int>();
 
@@ -80,7 +90,7 @@ namespace PannyTrainer
 
             list.Sort((a, b) =>
             {
-                if (a.kind != b.kind) return ((int)a.kind).CompareTo((int)b.kind);
+                if (a.kind != b.kind) return ((int)a.kind).CompareTo((int)b.kind));
                 return string.Compare(NameOf(a.pawn), NameOf(b.pawn), StringComparison.Ordinal);
             });
             _entries = list;
@@ -92,15 +102,20 @@ namespace PannyTrainer
             return p.LabelShort ?? p.LabelNoCount ?? p.Label ?? "?";
         }
 
+        static string DefLabel(ThingDef def)
+        {
+            if (def == null) return "?";
+            return def.label ?? def.defName;
+        }
+
         static bool PassesFilter(Entry e)
         {
-            if (_filter == 1 && e.kind != Kind.Ours && e.kind != Kind.Slave && e.kind != Kind.Prisoner && e.kind != Kind.Corpse)
-                return false;
+            if (_filter == 1 && e.kind != Kind.Ours && e.kind != Kind.Slave
+                          && e.kind != Kind.Prisoner && e.kind != Kind.Corpse) return false;
             if (_filter == 2 && e.kind != Kind.Enemy) return false;
             if (!string.IsNullOrEmpty(_search))
             {
-                string n = NameOf(e.pawn);
-                if (n.IndexOf(_search, StringComparison.OrdinalIgnoreCase) < 0) return false;
+                if (NameOf(e.pawn).IndexOf(_search, StringComparison.OrdinalIgnoreCase) < 0) return false;
             }
             return true;
         }
@@ -109,7 +124,6 @@ namespace PannyTrainer
 
         public static void Draw(Rect inRect)
         {
-            // 缓存：每 30 tick 重建一次（列表不长，0.5 秒刷新足够）
             int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
             if (_entries == null || now - _cacheTick >= 30)
             {
@@ -122,22 +136,19 @@ namespace PannyTrainer
             // ---- 第一行：搜索 + 筛选 + 计数
             _search = Widgets.TextField(new Rect(inRect.x, y, 240f, 24f), _search);
             float bx = inRect.x + 248f;
-            if (Widgets.ButtonText(new Rect(bx, y, 64f, 24f), _filter == 0 ? "全部" : "全部"))
-                _filter = 0;
+            if (Widgets.ButtonText(new Rect(bx, y, 64f, 24f), "全部")) _filter = 0;
             if (Widgets.ButtonText(new Rect(bx + 68f, y, 64f, 24f), "我方")) _filter = 1;
             if (Widgets.ButtonText(new Rect(bx + 136f, y, 64f, 24f), "敌人")) _filter = 2;
 
             int shown = 0;
             foreach (Entry e in _entries) if (PassesFilter(e)) shown++;
-            Widgets.Label(new Rect(bx + 210f, y + 4f, 200f, 24f), "显示 " + shown + " / 共 " + _entries.Count);
+            Widgets.Label(new Rect(bx + 210f, y + 4f, 240f, 24f), "显示 " + shown + " / 共 " + _entries.Count);
 
             // ---- 第二行：批量操作
             y += 28f;
             if (Widgets.ButtonText(new Rect(inRect.x, y, 110f, 24f), "全图治疗我方"))
-            {
-                int n = HealUtil.Heal(HealUtil.ColonistsCurrentMap());
-                Messages.Message("PannyTrainer：已治疗 " + n + " 名我方单位。", MessageTypeDefOf.PositiveEvent, false);
-            }
+                HealUtil.Heal(HealUtil.ColonistsCurrentMap());
+
             if (Widgets.ButtonText(new Rect(inRect.x + 116f, y, 110f, 24f), "全图复活我方"))
             {
                 var dead = new List<Pawn>();
@@ -146,6 +157,7 @@ namespace PannyTrainer
                 Messages.Message("PannyTrainer：已复活 " + n + " 名单位。", MessageTypeDefOf.PositiveEvent, false);
                 _cacheTick = int.MinValue;
             }
+
             if (Widgets.ButtonText(new Rect(inRect.x + 232f, y, 110f, 24f), "全图补弹"))
             {
                 int a = AmmoUtil.Fill();
@@ -153,53 +165,83 @@ namespace PannyTrainer
                 Messages.Message(string.Format("PannyTrainer：已补弹 —— 弹匣 {0} 个，炮塔 {1} 座。", a, b),
                     MessageTypeDefOf.PositiveEvent, false);
             }
+
             if (Widgets.ButtonText(new Rect(inRect.x + 348f, y, 80f, 24f), "刷新"))
                 _cacheTick = int.MinValue;
 
-            // ---- 列表
-            var listRect = new Rect(inRect.x, y + 30f, inRect.width, inRect.height - 30f);
-            var l = new Listing_Standard();
-            l.Begin(listRect);
+            // ---- 列表（手动画滚动区）
+            var outer = new Rect(inRect.x, y + 30f, inRect.width, inRect.height - 30f);
 
+            float contentH = 0f;
+            for (int k = 0; k < KindNames.Length; k++)
+            {
+                int count = CountOf((Kind)k);
+                if (count == 0) continue;
+                contentH += HeadH;
+                if (_collapsed.Contains((int)k)) continue;
+                foreach (Entry e in Group((Kind)k))
+                {
+                    contentH += RowH;
+                    if (e.corpse == null && _expanded.Contains(e.pawn.thingIDNumber)) contentH += EquipH;
+                }
+            }
+
+            var view = new Rect(0f, 0f, outer.width - 18f, contentH);
+            Widgets.BeginScrollView(outer, ref _scroll, view);
+
+            float cy = 0f;
             for (int k = 0; k < KindNames.Length; k++)
             {
                 Kind kind = (Kind)k;
-                var group = new List<Entry>();
-                foreach (Entry e in _entries) if (e.kind == kind && PassesFilter(e)) group.Add(e);
+                var group = Group(kind);
                 if (group.Count == 0) continue;
 
                 bool collapsed = _collapsed.Contains((int)kind);
-                l.CheckoutMiddleRow(26f);
-                var hr = l.MiddleRect;
-                if (Widgets.ButtonText(new Rect(hr.x, hr.y, 20f, 24f), collapsed ? "▶" : "▼"))
+                if (Widgets.ButtonText(new Rect(view.x, cy, 20f, HeadH - 4f), collapsed ? "▶" : "▼"))
                 {
                     if (collapsed) _collapsed.Remove((int)kind); else _collapsed.Add((int)kind);
                 }
-                Widgets.Label(new Rect(hr.x + 24f, hr.y + 3f, 300f, 22f), KindNames[k] + "（" + group.Count + "）");
-                if (collapsed) continue;
+                Widgets.Label(new Rect(view.x + 24f, cy + 4f, 400f, 20f), KindNames[k] + "（" + group.Count + "）");
+                cy += HeadH;
 
-                foreach (Entry e in group) DrawRow(l, e);
+                if (collapsed) continue;
+                foreach (Entry e in group)
+                {
+                    DrawRow(ref cy, view, e);
+                }
             }
-            l.End();
+            Widgets.EndScrollView();
         }
 
-        static void DrawRow(Listing_Standard l, Entry e)
+        static List<Entry> Group(Kind kind)
+        {
+            var r = new List<Entry>();
+            if (_entries == null) return r;
+            foreach (Entry e in _entries) if (e.kind == kind && PassesFilter(e)) r.Add(e);
+            return r;
+        }
+
+        static int CountOf(Kind kind)
+        {
+            int n = 0;
+            if (_entries == null) return n;
+            foreach (Entry e in _entries) if (e.kind == kind && PassesFilter(e)) n++;
+            return n;
+        }
+
+        static void DrawRow(ref float cy, Rect view, Entry e)
         {
             Pawn p = e.pawn;
-            bool expanded = _expanded.Contains(p.thingIDNumber);
+            bool expanded = e.corpse == null && _expanded.Contains(p.thingIDNumber);
 
-            l.CheckoutMiddleRow(28f);
-            var r = l.MiddleRect;
-            float right = r.xMax;
+            float right = view.x + view.width;
+            float by = cy + 3f;
 
             // ---- 行内按钮（从右往左排）
-            const float bw = 34f, bh = 22f;
-            float by = r.y + 3f;
-
             if (e.corpse != null)
             {
-                right -= bw;
-                if (Widgets.ButtonText(new Rect(right, by, bw, bh), "复活"))
+                right -= BtnW;
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "复活"))
                 {
                     int n = HealUtil.Revive(new List<Pawn> { p });
                     Messages.Message(n > 0 ? "PannyTrainer：已复活 " + NameOf(p) + "。"
@@ -210,21 +252,16 @@ namespace PannyTrainer
             }
             else
             {
-                right -= bw;
-                if (Widgets.ButtonText(new Rect(right, by, bw, bh), "选"))
-                {
+                right -= BtnW;
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "选"))
                     if (Find.Selector != null) Find.Selector.Select(p);
-                }
 
-                right -= bw;
-                if (Widgets.ButtonText(new Rect(right, by, bw, bh), "治"))
-                {
+                right -= BtnW;
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "治"))
                     HealUtil.Heal(new List<Pawn> { p });
-                    Messages.Message("PannyTrainer：已治疗 " + NameOf(p) + "。", MessageTypeDefOf.PositiveEvent, false);
-                }
 
-                right -= bw;
-                if (Widgets.ButtonText(new Rect(right, by, bw, bh), "弹"))
+                right -= BtnW;
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "弹"))
                 {
                     int n = AmmoUtil.FillPawn(p);
                     Messages.Message(n > 0 ? "PannyTrainer：已为 " + NameOf(p) + " 补弹。"
@@ -232,37 +269,30 @@ namespace PannyTrainer
                         n > 0 ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
                 }
 
-                right -= bw;
-                if (Widgets.ButtonText(new Rect(right, by, bw, bh), "队"))
-                {
-                    TryRecruit(p);
-                }
+                right -= BtnW;
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "队")) TryRecruit(p);
 
-                right -= bw;
-                if (Widgets.ButtonText(new Rect(right, by, bw, bh), "传"))
-                {
-                    TeleportToMouse(p);
-                }
+                right -= BtnW;
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "传")) TeleportToMouse(p);
             }
 
-            right -= bw;
-            if (Widgets.ButtonText(new Rect(right, by, bw, bh), expanded ? "▲" : "▼"))
+            right -= BtnW;
+            if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), expanded ? "▲" : "▼"))
             {
                 if (expanded) _expanded.Remove(p.thingIDNumber); else _expanded.Add(p.thingIDNumber);
             }
 
             // ---- 左侧：名字 + 摘要
             float nameW = 220f;
-            if (Widgets.ButtonText(new Rect(r.x, by, nameW, bh), NameOf(p)))
-            {
+            if (Widgets.ButtonText(new Rect(view.x, by, nameW, BtnH), NameOf(p)))
                 if (Find.Selector != null) Find.Selector.Select(p);
-            }
 
-            string info = Describe(p, e);
-            Widgets.Label(new Rect(r.x + nameW + 6f, by, right - r.x - nameW - 10f, bh), info);
+            float infoW = right - (view.x + nameW) - 8f;
+            Widgets.Label(new Rect(view.x + nameW + 6f, by, infoW, BtnH), Describe(p, e));
 
-            // ---- 展开：装备清单
-            if (expanded && e.corpse == null) DrawEquipment(l, p);
+            cy += RowH;
+
+            if (expanded) DrawEquipment(ref cy, view, p);
         }
 
         static string Describe(Pawn p, Entry e)
@@ -277,7 +307,10 @@ namespace PannyTrainer
                 case Kind.Prisoner: who = "囚犯"; break;
                 case Kind.Enemy: who = "敌人"; break;
                 case Kind.Animal: who = "动物"; break;
-                default: who = (p.HostFaction != null ? p.HostFaction.Label : "中立"); break;
+                default:
+                    Faction f = p.HostFaction ?? p.Faction;
+                    who = f != null ? f.Name : "中立";
+                    break;
             }
 
             string state = "";
@@ -297,35 +330,34 @@ namespace PannyTrainer
             return who + (state.Length > 0 ? " · " + state : "");
         }
 
-        static void DrawEquipment(Listing_Standard l, Pawn p)
+        static void DrawEquipment(ref float cy, Rect view, Pawn p)
         {
-            l.CheckoutMiddleRow(54f);
-            var r = l.MiddleRect;
-            float y = r.y + 2f;
-            string line1 = "武器：无", line2 = "护甲：无", line3 = "衣物：无";
+            float y = cy + 2f;
+            string line1 = "武器：无", line2 = "护甲/衣物：无";
 
             try
             {
                 if (p.equipment != null && p.equipment.Primary != null)
                 {
                     ThingWithComps gun = p.equipment.Primary;
-                    line1 = "武器：" + (gun.LabelShort ?? gun.def.Label);
-                    int n = AmmoUtil.FillPawn(p);
-                    if (n > 0) line1 += "（已补弹）";
+                    line1 = "武器：" + DefLabel(gun.def);
+                    if (AmmoUtil.FillPawn(p) > 0) line1 += "（已补弹）";
                 }
                 if (p.apparel != null && p.apparel.WornApparel != null && p.apparel.WornApparel.Count > 0)
                 {
                     var names = new List<string>();
                     foreach (ThingWithComps a in p.apparel.WornApparel)
-                        if (a != null) names.Add(a.LabelShort ?? a.def.Label);
+                        if (a != null) names.Add(DefLabel(a.def));
                     line2 = "护甲/衣物：" + string.Join("、", names.ToArray());
                 }
             }
             catch { }
 
-            Widgets.Label(new Rect(r.x + 18f, y, r.width - 20f, 16f), line1);
-            Widgets.Label(new Rect(r.x + 18f, y + 17f, r.width - 20f, 16f), line2);
-            Widgets.Label(new Rect(r.x + 18f, y + 34f, r.width - 20f, 16f), line3);
+            Widgets.Label(new Rect(view.x + 18f, y, view.width - 24f, 16f), line1);
+            Widgets.Label(new Rect(view.x + 18f, y + 18f, view.width - 24f, 16f), line2);
+            Widgets.Label(new Rect(view.x + 18f, y + 36f, view.width - 24f, 16f), "点「弹」补满武器弹药；点「传」移动到鼠标处。");
+
+            cy += EquipH;
         }
 
         // ================= 动作 =================
