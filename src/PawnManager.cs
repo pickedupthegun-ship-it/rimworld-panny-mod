@@ -277,7 +277,7 @@ namespace PannyTrainer
                 if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "队")) TryRecruit(p);
 
                 right -= BtnW;
-                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "传")) TeleportToMouse(p);
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "传")) TeleportToViewCenter(p);
             }
 
             right -= BtnW;
@@ -358,7 +358,7 @@ namespace PannyTrainer
 
             Widgets.Label(new Rect(view.x + 18f, y, view.width - 24f, 16f), line1);
             Widgets.Label(new Rect(view.x + 18f, y + 18f, view.width - 24f, 16f), line2);
-            Widgets.Label(new Rect(view.x + 18f, y + 36f, view.width - 24f, 16f), "点「弹」补满武器弹药；点「传」移动到鼠标处。");
+            Widgets.Label(new Rect(view.x + 18f, y + 36f, view.width - 24f, 16f), "点「弹」补满武器弹药；点「传」把单位移到当前视角中心。");
 
             cy += EquipH;
         }
@@ -384,27 +384,56 @@ namespace PannyTrainer
             }
         }
 
-        static void TeleportToMouse(Pawn p)
+        // 传送到当前视角中心：点按钮时鼠标一定停在按钮上，取 UI.MouseCell() 没有意义，
+        // 所以改成"把镜头移到目标位置，再点传"。
+        static void TeleportToViewCenter(Pawn p)
         {
             try
             {
                 Map map = Find.CurrentMap;
                 if (map == null) return;
-                IntVec3 cell = UI.MouseCell();
-                if (!cell.InBounds(map)) return;
-                if (map.thingGrid.ThingsListAt(cell).Count > 0)
+
+                IntVec3 center = Find.CameraDriver.CurrentViewRect.CenterCell;
+                if (TryFindFreeCell(map, center, out IntVec3 dest))
                 {
-                    Messages.Message("PannyTrainer：目标格上有东西，换个空地。", MessageTypeDefOf.RejectInput, false);
-                    return;
+                    p.Position = dest;
+                    p.Notify_Teleported();
+                    Messages.Message("PannyTrainer：" + NameOf(p) + " 已传送到当前视角中心。",
+                        MessageTypeDefOf.PositiveEvent, false);
                 }
-                p.Position = cell;
-                p.Notify_Teleported();
-                Messages.Message("PannyTrainer：" + NameOf(p) + " 已传送到鼠标处。", MessageTypeDefOf.PositiveEvent, false);
+                else
+                {
+                    Messages.Message("PannyTrainer：视角中心附近没有空地，先把镜头移到空地上再试。",
+                        MessageTypeDefOf.RejectInput, false);
+                }
             }
             catch (Exception e)
             {
                 Messages.Message("PannyTrainer：传送失败（" + e.Message + "）", MessageTypeDefOf.RejectInput, false);
             }
+        }
+
+        // 从中心往外找一块可站立的空地
+        static bool TryFindFreeCell(Map map, IntVec3 center, out IntVec3 result)
+        {
+            for (int r = 0; r <= 6; r++)
+            {
+                for (int dx = -r; dx <= r; dx++)
+                {
+                    for (int dz = -r; dz <= r; dz++)
+                    {
+                        if (Math.Abs(dx) != r && Math.Abs(dz) != r) continue;
+                        IntVec3 c = new IntVec3(center.x + dx, 0, center.z + dz);
+                        if (!c.InBounds(map)) continue;
+                        if (!c.Standable(map)) continue;
+                        if (map.thingGrid.ThingsListAt(c).Count > 0) continue;
+                        result = c;
+                        return true;
+                    }
+                }
+            }
+            result = center;
+            return false;
         }
     }
 }
