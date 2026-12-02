@@ -88,12 +88,15 @@ namespace PannyTrainer
                 Log.WarningOnce("[PannyTrainer] 人员列表构建失败: " + e.Message, 0x5A17C7);
             }
 
-            list.Sort((a, b) =>
-            {
-                if (a.kind != b.kind) return ((int)a.kind).CompareTo((int)b.kind));
-                return string.Compare(NameOf(a.pawn), NameOf(b.pawn), StringComparison.Ordinal);
-            });
+            list.Sort(CompareEntries);
             _entries = list;
+        }
+
+        // 排序比较器（不用 lambda：这个工程的编译器对语句体 lambda 解析有问题）
+        static int CompareEntries(Entry a, Entry b)
+        {
+            if (a.kind != b.kind) return ((int)a.kind).CompareTo((int)b.kind));
+            return string.Compare(NameOf(a.pawn), NameOf(b.pawn), StringComparison.Ordinal);
         }
 
         static string NameOf(Pawn p)
