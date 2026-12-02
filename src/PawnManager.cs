@@ -345,7 +345,6 @@ namespace PannyTrainer
                 {
                     ThingWithComps gun = p.equipment.Primary;
                     line1 = "武器：" + DefLabel(gun.def);
-                    if (AmmoUtil.FillPawn(p) > 0) line1 += "（已补弹）";
                 }
                 if (p.apparel != null && p.apparel.WornApparel != null && p.apparel.WornApparel.Count > 0)
                 {
