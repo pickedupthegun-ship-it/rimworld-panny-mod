@@ -11,9 +11,9 @@ namespace PannyTrainer
     // 不用再动窗口本体。
     public class Dialog_Trainer : Window
     {
-        enum Tab { Heal = 0, Spawn = 1, World = 2, Toggles = 3 }
+        enum Tab { Heal = 0, Spawn = 1, World = 2, Toggles = 3, Pawns = 4 }
         static Tab _tab = Tab.Heal;
-        static readonly string[] TabNames = { "恢复", "物品", "世界", "开关" };
+        static readonly string[] TabNames = { "恢复", "物品", "世界", "开关", "人员" };
 
         public Dialog_Trainer()
         {
@@ -22,7 +22,7 @@ namespace PannyTrainer
             closeOnClickedOutside = true;
         }
 
-        public override Vector2 InitialSize => new Vector2(800f, 640f);
+        public override Vector2 InitialSize => new Vector2(1000f, 680f);
 
         public override void DoWindowContents(Rect inRect)
         {
@@ -47,6 +47,7 @@ namespace PannyTrainer
                     case Tab.Spawn: ItemSpawner.Draw(body); break;
                     case Tab.World: DrawWorld(body); break;
                     case Tab.Toggles: DrawToggles(body); break;
+                    case Tab.Pawns: PawnManager.Draw(body); break;
                 }
             }
             catch (Exception e)

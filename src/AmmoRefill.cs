@@ -61,20 +61,10 @@ namespace PannyTrainer
             }
         }
 
-        static void CollectFrom(ThingWithComps thing, List<object> comps)
-        {
-            if (thing == null || thing.AllComps == null) return;
-            for (int i = 0; i < thing.AllComps.Count; i++)
-            {
-                ThingComp c = thing.AllComps[i];
-                if (c != null && _compType.IsInstanceOfType(c)) comps.Add(c);
-            }
-        }
-
         // 收集当前地图上我方的、带弹药的组件
-        static List<object> Targets()
+        static List<ThingWithComps> Targets()
         {
-            var list = new List<object>();
+            var list = new List<ThingWithComps>();
             Resolve();
             if (_compType == null) return list;
 
@@ -91,14 +81,70 @@ namespace PannyTrainer
                 if (p != null)
                 {
                     if (p.Faction == Faction.OfPlayer && p.equipment != null && p.equipment.Primary != null)
-                        CollectFrom(p.equipment.Primary, list);
+                        list.Add(p.equipment.Primary);
                     continue;
                 }
 
                 ThingWithComps twc = t as ThingWithComps;
-                if (twc != null && twc.Faction == Faction.OfPlayer) CollectFrom(twc, list);
+                if (twc != null && twc.Faction == Faction.OfPlayer) list.Add(twc);
             }
             return list;
+        }
+
+        // 补满某个物体上的全部弹药组件；返回补满的组件数
+        static int FillThing(ThingWithComps t)
+        {
+            if (t == null || t.AllComps == null) return 0;
+            int done = 0;
+            for (int i = 0; i < t.AllComps.Count; i++)
+            {
+                ThingComp c = t.AllComps[i];
+                if (c == null || !_compType.IsInstanceOfType(c)) continue;
+                try
+                {
+                    object capObj = _magSize.GetValue(c, null);
+                    if (capObj == null) continue;
+                    int cap = Convert.ToInt32(capObj);
+                    if (cap <= 0) continue;
+
+                    if (_reset != null)
+                    {
+                        // 备弹给足，保证炮塔能持续输出；同时会把弹匣上满
+                        _reset.Invoke(c, new object[] { Math.Max(cap * 10, 200) });
+                    }
+                    else
+                    {
+                        _curMagCount.SetValue(c, cap, null);
+                    }
+                    done++;
+                }
+                catch (Exception e)
+                {
+                    Log.WarningOnce("[PannyTrainer] 补充弹药失败: " + e.Message, 0x5A17C5);
+                }
+            }
+            return done;
+        }
+
+        // 给单个单位身上的武器补弹
+        public static int FillPawn(Pawn p)
+        {
+            Resolve();
+            if (_compType == null || _magSize == null || p == null) return 0;
+            int done = 0;
+            try
+            {
+                if (p.equipment != null && p.equipment.AllEquipmentListForReading != null)
+                {
+                    foreach (ThingWithComps t in p.equipment.AllEquipmentListForReading)
+                        done += FillThing(t);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.WarningOnce("[PannyTrainer] 单位补弹失败: " + e.Message, 0x5A17C8);
+            }
+            return done;
         }
 
         // 判断该燃料组件是不是"弹药当燃料"：炮塔本体，或标签里带 ammo/弹药
@@ -154,34 +200,10 @@ namespace PannyTrainer
         {
             if (!Supported) return -1;
 
-            List<object> comps = Targets();
+            List<ThingWithComps> things = Targets();
             int done = 0;
-            for (int i = 0; i < comps.Count; i++)
-            {
-                try
-                {
-                    object c = comps[i];
-                    object capObj = _magSize.GetValue(c, null);
-                    if (capObj == null) continue;
-                    int cap = Convert.ToInt32(capObj);
-                    if (cap <= 0) continue;
-
-                    if (_reset != null)
-                    {
-                        // 备弹给足，保证炮塔能持续输出；同时会把弹匣上满
-                        _reset.Invoke(c, new object[] { Math.Max(cap * 10, 200) });
-                    }
-                    else
-                    {
-                        _curMagCount.SetValue(c, cap, null);
-                    }
-                    done++;
-                }
-                catch (Exception e)
-                {
-                    Log.WarningOnce("[PannyTrainer] 补充弹药失败: " + e.Message, 0x5A17C5);
-                }
-            }
+            for (int i = 0; i < things.Count; i++)
+                done += FillThing(things[i]);
             return done;
         }
     }

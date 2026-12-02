@@ -224,7 +224,7 @@ namespace PannyTrainer
             }
         }
 
-        public static void Heal(List<Pawn> list)
+        public static int Heal(List<Pawn> list)
         {
             int colonists = 0, prisoners = 0, animals = 0, others = 0, events = 0;
             foreach (Pawn p in list)
@@ -264,6 +264,7 @@ namespace PannyTrainer
             if (others > 0) msg += " / 其他 " + others;
             msg += "；处理健康条目 " + events + " 条。";
             Messages.Message(msg, MessageTypeDefOf.PositiveEvent, false);
+            return colonists + prisoners + animals + others;
         }
     }
 }
