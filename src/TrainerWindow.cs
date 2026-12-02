@@ -237,6 +237,17 @@ namespace PannyTrainer
             Text.Font = GameFont.Small;
             l.Gap(10f);
 
+            if (l.ButtonText("炮塔自动补弹：" + (TrainerSettings.AutoRefillAmmo ? "开（点此关闭）" : "关（点此开启）")))
+            {
+                TrainerSettings.AutoRefillAmmo = !TrainerSettings.AutoRefillAmmo;
+                TrainerSettings.Save();
+                Log.Message("[PannyTrainer] 炮塔自动补弹：" + (TrainerSettings.AutoRefillAmmo ? "开" : "关"));
+            }
+            Text.Font = GameFont.Tiny;
+            l.Label("   每 60 tick 把当前地图我方炮塔/枪械的弹匣补满，实现持续输出。");
+            Text.Font = GameFont.Small;
+            l.Gap(10f);
+
             if (l.ButtonText("白天光照：" + (VisualDaylight.Enabled ? "开（点此关闭）" : "关（点此开启）")))
                 VisualDaylight.Toggle();
             Text.Font = GameFont.Tiny;

@@ -27,6 +27,8 @@ namespace PannyTrainer
                 __instance.components.Add(new HealComponent(__instance));
             if (!__instance.components.OfType<InfinitePowerComponent>().Any())
                 __instance.components.Add(new InfinitePowerComponent(__instance));
+            if (!__instance.components.OfType<AutoRefillComponent>().Any())
+                __instance.components.Add(new AutoRefillComponent(__instance));
         }
     }
 
