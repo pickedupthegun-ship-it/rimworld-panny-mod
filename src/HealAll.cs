@@ -39,14 +39,15 @@ namespace PannyTrainer
         // 诊断钩子：存在该文件时，进入游戏后自动打开一次功能窗口。
         // 用途是在无法模拟按键的环境里验证界面（自动化测试）。
         // 平时删除该文件即可，不影响正常使用。
+        static int _frameCount;
         static string AutoOpenFile =>
             System.IO.Path.Combine(Application.persistentDataPath, "PannyTrainer_OpenWindow.txt");
 
         public override void GameComponentUpdate()
         {
             // 触发文件存在且当前没有打开功能窗口时，就打开一次。
-            // 这样测试脚本可以在游戏运行中途放文件重新打开面板（这个移植版里 KeyBinding 不可靠）。
-            if (Find.TickManager == null || Find.TickManager.TicksGame % 30 != 0) return;
+            // 用帧计数而不是 tick 取模：游戏暂停时 tick 不走，取模会永远不命中。
+            if (++_frameCount % 30 != 0) return;
             try
             {
                 if (!System.IO.File.Exists(AutoOpenFile)) return;
