@@ -369,35 +369,65 @@ namespace PannyTrainer
         {
             try
             {
-                if (p.Faction == Faction.OfPlayer)
+                if (p.Faction == Faction.OfPlayer && !p.IsPrisonerOfColony && !p.IsSlaveOfColony)
                 {
                     Messages.Message("PannyTrainer：" + NameOf(p) + " 已经是我方了。", MessageTypeDefOf.RejectInput, false);
                     return;
                 }
 
-                if (p.IsSlaveOfColony)
+                Map map = p.Map;
+                bool spawned = p.Spawned;
+                string factionBefore = p.Faction != null ? p.Faction.Name : "?";
+                bool prisonerBefore = p.IsPrisonerOfColony;
+                bool slaveBefore = p.IsSlaveOfColony;
+
+                if (slaveBefore)
                 {
-                    // 奴隶走原版"解放"流程：清奴隶身份、归还装备
+                    // 奴隶走原版"解放"流程
                     GenGuest.EmancipateSlave(p, p);
-                    Messages.Message("PannyTrainer：" + NameOf(p) + " 已解除奴隶身份。",
-                        MessageTypeDefOf.PositiveEvent, false);
                 }
                 else
                 {
-                    // 囚犯/俘虏必须走原版招募流程 RecruitUtility.Recruit：
-                    // 它会依次释放装备、清除头衔与访客状态、换派系并通知被招募。
-                    // 只调 Pawn.SetFaction 会把 pawn 从地图注销掉却没人重新登记，
-                    // 结果地图上留下一个"空气模型"，本体还在原地走。
-                    RecruitUtility.Recruit(p, Faction.OfPlayer);
-                    Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。",
-                        MessageTypeDefOf.PositiveEvent, false);
+                    // 下面三步严格照原版 RecruitUtility.Recruit 的顺序：
+                    // 1) 先解除装备锁定 —— 否则解除囚犯状态时随身物品会被 DropAndForbid
+                    if (p.apparel != null) p.apparel.UnlockAll();
+                    // 2) 清除囚犯/访客标记 —— 这版游戏里"囚犯"是 guest 追踪器的标记，
+                    //    光换派系不会清掉它，人还是囚犯
+                    if (p.guest != null) p.guest.SetGuestStatus(null);
+                    // 3) 换派系
+                    p.SetFaction(Faction.OfPlayer);
                 }
+
+                // SetFaction 内部只 DeRegisterPawn（从地图注销）却没有重新登记，
+                // 结果地图上留下一个"空气模型"，本体还在原地走 —— 这里补登记
+                bool registered = map != null && IsRegistered(map, p);
+                if (spawned && map != null && !registered)
+                {
+                    map.mapPawns.RegisterPawn(p);
+                    registered = IsRegistered(map, p);
+                }
+
+                Log.Message(string.Format(
+                    "[PannyTrainer] 招募 {0}：派系 {1}->{2}，囚犯 {3}->{4}，奴隶 {5}->{6}，地图登记 {7}",
+                    NameOf(p), factionBefore, p.Faction != null ? p.Faction.Name : "?",
+                    prisonerBefore, p.IsPrisonerOfColony, slaveBefore, p.IsSlaveOfColony, registered));
+
+                Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。",
+                    MessageTypeDefOf.PositiveEvent, false);
                 _cacheTick = int.MinValue;
             }
             catch (Exception e)
             {
                 Messages.Message("PannyTrainer：入队失败（" + e.Message + "）", MessageTypeDefOf.RejectInput, false);
             }
+        }
+
+        // 判断 pawn 是否还在地图的 pawn 列表里
+        static bool IsRegistered(Map map, Pawn p)
+        {
+            foreach (Pawn x in map.mapPawns.AllPawnsSpawned)
+                if (x == p) return true;
+            return false;
         }
 
         // 传送到当前视角中心：点按钮时鼠标一定停在按钮上，取 UI.MouseCell() 没有意义，
