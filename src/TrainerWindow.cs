@@ -58,7 +58,7 @@ namespace PannyTrainer
 
         // ================= 恢复 =================
 
-        int _cacheTick = int.MinValue;
+        int _cacheTick = -99999;
         List<Pawn> _dead;
         List<Pawn> _selDead;
         int _fTotal, _fNeed;

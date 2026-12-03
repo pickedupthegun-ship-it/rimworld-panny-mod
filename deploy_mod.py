@@ -8,6 +8,7 @@ DLL 被游戏占用时复制会失败（Device or resource busy）——先关�
 """
 import os
 import shutil
+import hashlib
 import sys
 
 REPO = os.path.dirname(os.path.abspath(__file__))
@@ -44,11 +45,18 @@ def copy_dll():
     except OSError as e:
         print("!! 复制 DLL 失败（游戏可能正在运行）:", e)
         return False
-    a = os.path.getsize(DLL_SRC)
-    b = os.path.getsize(DLL_DST)
-    print("DLL ->", DLL_DST, "size:", b)
+    # 复制后做内容校验：字节数相同也可能拷到旧文件，所以比 md5
+    def _md5(path):
+        h = hashlib.md5()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    a, b = _md5(DLL_SRC), _md5(DLL_DST)
+    print("DLL ->", DLL_DST, "size:", os.path.getsize(DLL_DST), "md5:", b[:8])
     if a != b:
-        print("!! 字节数不一致:", a, "vs", b)
+        print("!! 复制后内容不一致（很可能游戏正在占用这个 DLL）")
         return False
     return True
 

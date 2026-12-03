@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -34,12 +35,48 @@ namespace PannyTrainer
         }
 
         static List<Entry> _entries;
-        static int _cacheTick = int.MinValue;
+        static int _cacheTick = -99999;
         static string _search = "";
         static int _filter;                                   // 0 全部 1 我方 2 敌人
         static Vector2 _scroll;
         static readonly HashSet<int> _collapsed = new HashSet<int>();
         static readonly HashSet<int> _expanded = new HashSet<int>();
+
+        // 招募后回看用：2 秒后再打一次状态，看是谁把囚犯标记写回去了
+        static Pawn _watch;
+        static int _watchTick;
+
+        static void Watch(Pawn p, int now)
+        {
+            _watch = p;
+            _watchTick = now + 120;
+        }
+
+        static void TickWatch()
+        {
+            if (_watch == null) return;
+            int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
+            if (now < _watchTick) return;
+
+            Pawn p = _watch;
+            _watch = null;
+            try
+            {
+                Building_Bed bed = p.CurrentBed();
+                Log.Message(string.Format(
+                    "[PannyTrainer] 招募回看 {0}：派系 {1}，囚犯 {2}，奴隶 {3}，当前工作 {4}，床上 {5}，倒地 {6}",
+                    NameOf(p),
+                    p.Faction != null ? p.Faction.Name : "?",
+                    p.IsPrisonerOfColony, p.IsSlaveOfColony,
+                    p.CurJobDef != null ? p.CurJobDef.defName : "无",
+                    bed != null ? (bed.ForPrisoners ? "囚犯床" : "普通床") : "否",
+                    p.Downed));
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 回看失败: " + e.Message);
+            }
+        }
 
         // ================= 数据 =================
 
@@ -128,6 +165,7 @@ namespace PannyTrainer
         public static void Draw(Rect inRect)
         {
             int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
+            TickWatch();
             if (_entries == null || now - _cacheTick >= 30)
             {
                 _cacheTick = now;
@@ -158,7 +196,7 @@ namespace PannyTrainer
                 foreach (Entry e in _entries) if (e.kind == Kind.Corpse) dead.Add(e.pawn);
                 int n = HealUtil.Revive(dead);
                 Messages.Message("PannyTrainer：已复活 " + n + " 名单位。", MessageTypeDefOf.PositiveEvent, false);
-                _cacheTick = int.MinValue;
+                _cacheTick = -99999;
             }
 
             if (Widgets.ButtonText(new Rect(inRect.x + 232f, y, 110f, 24f), "全图补弹"))
@@ -170,7 +208,7 @@ namespace PannyTrainer
             }
 
             if (Widgets.ButtonText(new Rect(inRect.x + 348f, y, 80f, 24f), "刷新"))
-                _cacheTick = int.MinValue;
+                _cacheTick = -99999;
 
             // ---- 列表（手动画滚动区）
             var outer = new Rect(inRect.x, y + 30f, inRect.width, inRect.height - 30f);
@@ -251,7 +289,7 @@ namespace PannyTrainer
                     Messages.Message(n > 0 ? "PannyTrainer：已复活 " + NameOf(p) + "。"
                                          : "PannyTrainer：复活失败（尸体可能已消失）。",
                         n > 0 ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
-                    _cacheTick = int.MinValue;
+                    _cacheTick = -99999;
                 }
             }
             else
@@ -369,18 +407,90 @@ namespace PannyTrainer
         {
             try
             {
-                if (p.Faction == Faction.OfPlayer)
+                if (p.Faction == Faction.OfPlayer && !p.IsPrisonerOfColony && !p.IsSlaveOfColony)
                 {
                     Messages.Message("PannyTrainer：" + NameOf(p) + " 已经是我方了。", MessageTypeDefOf.RejectInput, false);
                     return;
                 }
-                p.SetFaction(Faction.OfPlayer);
-                Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。", MessageTypeDefOf.PositiveEvent, false);
-                _cacheTick = int.MinValue;
+
+                Map map = p.Map;
+                bool spawned = p.Spawned;
+                string factionBefore = p.Faction != null ? p.Faction.Name : "?";
+                bool prisonerBefore = p.IsPrisonerOfColony;
+                bool slaveBefore = p.IsSlaveOfColony;
+
+                if (slaveBefore)
+                {
+                    // 奴隶走原版"解放"流程
+                    GenGuest.EmancipateSlave(p, p);
+                }
+                else
+                {
+                    // 这版游戏里囚犯标记存在 guest 追踪器的 guestStatusInt（1 = 囚犯）。
+                    // 用 SetGuestStatus(null) 清它等于"放走"：会改派系、安排离场，
+                    // 游戏随后把人标回囚犯。所以这里直接改内部字段，绕开放走流程。
+                    if (p.apparel != null) p.apparel.UnlockAll();
+                    p.SetFaction(Faction.OfPlayer);
+                    ClearGuestState(p);
+                }
+
+                // SetFaction 内部只 DeRegisterPawn（从地图注销）却没有重新登记，
+                // 结果地图上留下一个"空气模型"，本体还在原地走 —— 这里补登记
+                bool registered = map != null && IsRegistered(map, p);
+                if (spawned && map != null && !registered)
+                {
+                    map.mapPawns.RegisterPawn(p);
+                    registered = IsRegistered(map, p);
+                }
+
+                Log.Message(string.Format(
+                    "[PannyTrainer] 招募 {0}：派系 {1}->{2}，囚犯 {3}->{4}，奴隶 {5}->{6}，地图登记 {7}",
+                    NameOf(p), factionBefore, p.Faction != null ? p.Faction.Name : "?",
+                    prisonerBefore, p.IsPrisonerOfColony, slaveBefore, p.IsSlaveOfColony, registered));
+
+                Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。",
+                    MessageTypeDefOf.PositiveEvent, false);
+                _cacheTick = -99999;
+                Watch(p, Find.TickManager != null ? Find.TickManager.TicksGame : 0);
             }
             catch (Exception e)
             {
                 Messages.Message("PannyTrainer：入队失败（" + e.Message + "）", MessageTypeDefOf.RejectInput, false);
+            }
+        }
+
+        // 判断 pawn 是否还在地图的 pawn 列表里
+        static bool IsRegistered(Map map, Pawn p)
+        {
+            foreach (Pawn x in map.mapPawns.AllPawnsSpawned)
+                if (x == p) return true;
+            return false;
+        }
+
+        // 直接清掉 guest 追踪器里的囚犯/访客状态（不触发"放走"流程）
+        static void ClearGuestState(Pawn p)
+        {
+            try
+            {
+                object guest = typeof(Pawn).GetField("guest", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .GetValue(p);
+                if (guest == null) return;
+
+                Type gt = guest.GetType();
+                const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                FieldInfo status = gt.GetField("guestStatusInt", F);
+                if (status != null) status.SetValue(guest, 0);      // 0 = 非囚犯/非奴隶
+
+                FieldInfo host = gt.GetField("hostFactionInt", F);
+                if (host != null) host.SetValue(guest, null);       // 不再属于任何主人的客囚体系
+
+                FieldInfo released = gt.GetField("releasedInt", F);
+                if (released != null) released.SetValue(guest, false);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 清除囚犯状态失败: " + e.Message);
             }
         }
 
