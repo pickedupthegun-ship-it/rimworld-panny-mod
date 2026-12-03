@@ -388,14 +388,14 @@ namespace PannyTrainer
                 }
                 else
                 {
-                    // 下面三步严格照原版 RecruitUtility.Recruit 的顺序：
-                    // 1) 先解除装备锁定 —— 否则解除囚犯状态时随身物品会被 DropAndForbid
+                    // 顺序很关键（踩过坑）：
+                    // 这版游戏里囚犯保留原派系，SetGuestStatus(null) 等于"放走"，
+                    // 游戏会在下一 tick 把他送回原派系，把我们的 SetFaction 覆盖掉。
+                    // 所以必须先换派系，再清囚犯标记。
+                    // 另外先解除装备锁定 —— 否则解除囚犯状态时随身物品会被 DropAndForbid。
                     if (p.apparel != null) p.apparel.UnlockAll();
-                    // 2) 清除囚犯/访客标记 —— 这版游戏里"囚犯"是 guest 追踪器的标记，
-                    //    光换派系不会清掉它，人还是囚犯
-                    if (p.guest != null) p.guest.SetGuestStatus(null);
-                    // 3) 换派系
                     p.SetFaction(Faction.OfPlayer);
+                    if (p.guest != null) p.guest.SetGuestStatus(null);
                 }
 
                 // SetFaction 内部只 DeRegisterPawn（从地图注销）却没有重新登记，
