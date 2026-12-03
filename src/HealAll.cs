@@ -20,6 +20,8 @@ namespace PannyTrainer
             // 项目约定：补丁一律手动注册，不使用 [HarmonyPatch] 特性 + PatchAll。
             // 原因见交接包 §6 B2：两种方式混用必然重复注册；且 PatchAll 一处失败会连累后续全部静默失效。
             Log.Message("[PannyTrainer] 主窗口补丁注册完成。");
+            // 黑科技温度建筑的空引用防护（对方 mod 的 bug，这里兜一层）
+            TempGuard.PatchHkj();
         }
         private static void AddComponent(Game __instance)
         {
@@ -29,6 +31,8 @@ namespace PannyTrainer
                 __instance.components.Add(new InfinitePowerComponent(__instance));
             if (!__instance.components.OfType<AutoRefillComponent>().Any())
                 __instance.components.Add(new AutoRefillComponent(__instance));
+            if (!__instance.components.OfType<TempGuardComponent>().Any())
+                __instance.components.Add(new TempGuardComponent(__instance));
         }
     }
 
