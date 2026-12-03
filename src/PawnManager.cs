@@ -374,8 +374,24 @@ namespace PannyTrainer
                     Messages.Message("PannyTrainer：" + NameOf(p) + " 已经是我方了。", MessageTypeDefOf.RejectInput, false);
                     return;
                 }
-                p.SetFaction(Faction.OfPlayer);
-                Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。", MessageTypeDefOf.PositiveEvent, false);
+
+                if (p.IsSlaveOfColony)
+                {
+                    // 奴隶走原版"解放"流程：清奴隶身份、归还装备
+                    GenGuest.EmancipateSlave(p);
+                    Messages.Message("PannyTrainer：" + NameOf(p) + " 已解除奴隶身份。",
+                        MessageTypeDefOf.PositiveEvent, false);
+                }
+                else
+                {
+                    // 囚犯/俘虏必须走原版招募流程 RecruitUtility.Recruit：
+                    // 它会依次释放装备、清除头衔与访客状态、换派系并通知被招募。
+                    // 只调 Pawn.SetFaction 会把 pawn 从地图注销掉却没人重新登记，
+                    // 结果地图上留下一个"空气模型"，本体还在原地走。
+                    RecruitUtility.Recruit(p, Faction.OfPlayer);
+                    Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。",
+                        MessageTypeDefOf.PositiveEvent, false);
+                }
                 _cacheTick = int.MinValue;
             }
             catch (Exception e)
