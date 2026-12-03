@@ -388,14 +388,12 @@ namespace PannyTrainer
                 }
                 else
                 {
-                    // 顺序很关键（踩过坑）：
-                    // 这版游戏里囚犯保留原派系，SetGuestStatus(null) 等于"放走"，
-                    // 游戏会在下一 tick 把他送回原派系，把我们的 SetFaction 覆盖掉。
-                    // 所以必须先换派系，再清囚犯标记。
-                    // 另外先解除装备锁定 —— 否则解除囚犯状态时随身物品会被 DropAndForbid。
+                    // 这版游戏里囚犯标记存在 guest 追踪器的 guestStatusInt（1 = 囚犯）。
+                    // 用 SetGuestStatus(null) 清它等于"放走"：会改派系、安排离场，
+                    // 游戏随后把人标回囚犯。所以这里直接改内部字段，绕开放走流程。
                     if (p.apparel != null) p.apparel.UnlockAll();
                     p.SetFaction(Faction.OfPlayer);
-                    if (p.guest != null) p.guest.SetGuestStatus(null);
+                    ClearGuestState(p);
                 }
 
                 // SetFaction 内部只 DeRegisterPawn（从地图注销）却没有重新登记，
@@ -428,6 +426,33 @@ namespace PannyTrainer
             foreach (Pawn x in map.mapPawns.AllPawnsSpawned)
                 if (x == p) return true;
             return false;
+        }
+
+        // 直接清掉 guest 追踪器里的囚犯/访客状态（不触发"放走"流程）
+        static void ClearGuestState(Pawn p)
+        {
+            try
+            {
+                object guest = typeof(Pawn).GetField("guest", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .GetValue(p);
+                if (guest == null) return;
+
+                Type gt = guest.GetType();
+                const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+                FieldInfo status = gt.GetField("guestStatusInt", F);
+                if (status != null) status.SetValue(guest, 0);      // 0 = 非囚犯/非奴隶
+
+                FieldInfo host = gt.GetField("hostFactionInt", F);
+                if (host != null) host.SetValue(guest, null);       // 不再属于任何主人的客囚体系
+
+                FieldInfo released = gt.GetField("releasedInt", F);
+                if (released != null) released.SetValue(guest, false);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 清除囚犯状态失败: " + e.Message);
+            }
         }
 
         // 传送到当前视角中心：点按钮时鼠标一定停在按钮上，取 UI.MouseCell() 没有意义，
