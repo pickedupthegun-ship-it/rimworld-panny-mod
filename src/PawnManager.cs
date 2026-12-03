@@ -378,7 +378,7 @@ namespace PannyTrainer
                 if (p.IsSlaveOfColony)
                 {
                     // 奴隶走原版"解放"流程：清奴隶身份、归还装备
-                    GenGuest.EmancipateSlave(p);
+                    GenGuest.EmancipateSlave(p, p);
                     Messages.Message("PannyTrainer：" + NameOf(p) + " 已解除奴隶身份。",
                         MessageTypeDefOf.PositiveEvent, false);
                 }
