@@ -142,10 +142,27 @@ namespace PannyTrainer
             return false;
         }
 
-        // 原版 CompRefuelable 是火炬/炉灶/发射台这类燃烧设施，不算载具油箱
-        public static bool IsBurningFacility(ThingComp c)
+        // 原版 CompRefuelable 默认是火炬/炉灶/发射台这类燃烧设施，不算载具油箱。
+        // 但穿梭机/运输机（例如沃芬重型运输机 Wolfein_Shuttle）也用 CompRefuelable 存化学燃料，
+        // 必须放行——否则"一键补充燃料"会把整架飞机漏掉。
+        // 判定：CompRefuelable 且不具备发射能力、也不是 Pawn 载具 → 才算燃烧设施。
+        public static bool IsBurningFacility(ThingComp c, Thing t)
         {
-            return c.GetType().Name == "CompRefuelable";
+            if (c.GetType().Name != "CompRefuelable") return false;
+            if (t is Pawn) return false;                  // 载具 Pawn 一律算油箱
+            ThingWithComps twc = t as ThingWithComps;
+            if (twc != null && twc.AllComps != null)
+            {
+                foreach (ThingComp x in twc.AllComps)
+                {
+                    if (x == null) continue;
+                    string xn = x.GetType().Name;
+                    // 带发射组件的 = 穿梭机/运输机，不是燃烧设施
+                    if (xn.Contains("Launchable") || xn.Contains("TransportShip") || xn.Contains("Aerocraft"))
+                        return false;
+                }
+            }
+            return true;
         }
 
         public static void Count(out int total, out int need)
@@ -155,7 +172,7 @@ namespace PannyTrainer
             {
                 foreach (ThingComp c in FuelComps(t))
                 {
-                    if (IsBurningFacility(c)) continue;
+                    if (IsBurningFacility(c, t)) continue;
                     float cur, max;
                     if (!TryLevels(c, out cur, out max)) continue;
                     total++;
@@ -176,7 +193,7 @@ namespace PannyTrainer
                 {
                     float cur, max;
                     bool ok = TryLevels(c, out cur, out max);
-                    if (IsBurningFacility(c)) burn++;
+                    if (IsBurningFacility(c, t)) burn++;
                     else { veh++; names.Add((t.LabelShort ?? "?") + "/" + c.GetType().Name + (ok ? (" " + cur + "/" + max) : "")); }
                 }
             }
@@ -192,7 +209,7 @@ namespace PannyTrainer
             {
                 foreach (ThingComp c in FuelComps(t))
                 {
-                    if (IsBurningFacility(c)) continue;
+                    if (IsBurningFacility(c, t)) continue;
                     float cur, max;
                     if (!TryLevels(c, out cur, out max)) continue;
                     if (cur >= max - 0.01f) continue;
