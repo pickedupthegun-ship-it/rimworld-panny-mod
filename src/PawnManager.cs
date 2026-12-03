@@ -35,7 +35,7 @@ namespace PannyTrainer
         }
 
         static List<Entry> _entries;
-        static int _cacheTick = int.MinValue;
+        static int _cacheTick = -99999;
         static string _search = "";
         static int _filter;                                   // 0 全部 1 我方 2 敌人
         static Vector2 _scroll;
@@ -196,7 +196,7 @@ namespace PannyTrainer
                 foreach (Entry e in _entries) if (e.kind == Kind.Corpse) dead.Add(e.pawn);
                 int n = HealUtil.Revive(dead);
                 Messages.Message("PannyTrainer：已复活 " + n + " 名单位。", MessageTypeDefOf.PositiveEvent, false);
-                _cacheTick = int.MinValue;
+                _cacheTick = -99999;
             }
 
             if (Widgets.ButtonText(new Rect(inRect.x + 232f, y, 110f, 24f), "全图补弹"))
@@ -208,7 +208,7 @@ namespace PannyTrainer
             }
 
             if (Widgets.ButtonText(new Rect(inRect.x + 348f, y, 80f, 24f), "刷新"))
-                _cacheTick = int.MinValue;
+                _cacheTick = -99999;
 
             // ---- 列表（手动画滚动区）
             var outer = new Rect(inRect.x, y + 30f, inRect.width, inRect.height - 30f);
@@ -289,7 +289,7 @@ namespace PannyTrainer
                     Messages.Message(n > 0 ? "PannyTrainer：已复活 " + NameOf(p) + "。"
                                          : "PannyTrainer：复活失败（尸体可能已消失）。",
                         n > 0 ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
-                    _cacheTick = int.MinValue;
+                    _cacheTick = -99999;
                 }
             }
             else
@@ -450,7 +450,7 @@ namespace PannyTrainer
 
                 Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。",
                     MessageTypeDefOf.PositiveEvent, false);
-                _cacheTick = int.MinValue;
+                _cacheTick = -99999;
                 Watch(p, Find.TickManager != null ? Find.TickManager.TicksGame : 0);
             }
             catch (Exception e)
