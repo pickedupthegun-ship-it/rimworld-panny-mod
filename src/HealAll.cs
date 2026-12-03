@@ -43,32 +43,55 @@ namespace PannyTrainer
         static string AutoOpenFile =>
             System.IO.Path.Combine(Application.persistentDataPath, "PannyTrainer_OpenWindow.txt");
 
+        static bool TrainerOpen()
+        {
+            foreach (Window w in Find.WindowStack.Windows)
+                if (w is Dialog_Trainer) return true;
+            return false;
+        }
+
+        // DEL 键检测。必须每帧调用：JustPressed 只在按下那一帧为 true，
+        // 任何节流（原先的 % 30）都会漏掉绝大部分真实按键。
+        // 原实现把这段放在"触发文件不存在就 return"之后，是永远执行不到的死代码，
+        // 这才是"按 DEL 没反应"的真正原因（不是移植版不支持按键绑定）。
+        // 两条通道：优先 KeyBindingDef；若该版输入栈不派发，退化为 Unity 原生按键。
+        static bool DeletePressed()
+        {
+            try
+            {
+                var kb = DefDatabase<KeyBindingDef>.GetNamed("Panny_HealAll", false);
+                if (kb != null && kb.JustPressed) return true;
+            }
+            catch { }
+            try { return UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Delete); }
+            catch { return false; }
+        }
+
         public override void GameComponentUpdate()
         {
-            // 触发文件存在且当前没有打开功能窗口时，就打开一次。
+            // ① 按键：每帧检查，不节流。
+            if (!TrainerOpen() && DeletePressed())
+            {
+                try
+                {
+                    Find.WindowStack.Add(new Dialog_Trainer());
+                    Log.Message("[PannyTrainer] DEL 键已触发，打开功能窗口");
+                    return;
+                }
+                catch (Exception e) { Log.Error("[PannyTrainer] DEL 键打开窗口失败: " + e); }
+            }
+
+            // ② 触发文件：每 30 帧查一次。
             // 用帧计数而不是 tick 取模：游戏暂停时 tick 不走，取模会永远不命中。
             if (++_frameCount % 30 != 0) return;
             try
             {
                 if (!System.IO.File.Exists(AutoOpenFile)) return;
-                foreach (Window w in Find.WindowStack.Windows)
-                    if (w is Dialog_Trainer) return;
+                if (TrainerOpen()) return;
                 Find.WindowStack.Add(new Dialog_Trainer());
                 Log.Message("[PannyTrainer] 诊断钩子：已自动打开功能窗口");
-                return;
             }
             catch (Exception e) { Log.Warning("[PannyTrainer] 诊断钩子失败: " + e.Message); }
-
-            var kb = DefDatabase<KeyBindingDef>.GetNamed("Panny_HealAll", false);
-            if (kb == null || !kb.JustPressed) return;
-            try
-            {
-                Find.WindowStack.Add(new Dialog_Trainer());
-            }
-            catch (Exception e)
-            {
-                Log.Error("[PannyTrainer] 打开恢复窗口失败: " + e);
-            }
         }
     }
 
