@@ -42,6 +42,42 @@ namespace PannyTrainer
         static readonly HashSet<int> _collapsed = new HashSet<int>();
         static readonly HashSet<int> _expanded = new HashSet<int>();
 
+        // 招募后回看用：2 秒后再打一次状态，看是谁把囚犯标记写回去了
+        static Pawn _watch;
+        static int _watchTick;
+
+        static void Watch(Pawn p, int now)
+        {
+            _watch = p;
+            _watchTick = now + 120;
+        }
+
+        static void TickWatch()
+        {
+            if (_watch == null) return;
+            int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
+            if (now < _watchTick) return;
+
+            Pawn p = _watch;
+            _watch = null;
+            try
+            {
+                Building_Bed bed = p.CurrentBed();
+                Log.Message(string.Format(
+                    "[PannyTrainer] 招募回看 {0}：派系 {1}，囚犯 {2}，奴隶 {3}，当前工作 {4}，床上 {5}，倒地 {6}",
+                    NameOf(p),
+                    p.Faction != null ? p.Faction.Name : "?",
+                    p.IsPrisonerOfColony, p.IsSlaveOfColony,
+                    p.CurJobDef != null ? p.CurJobDef.defName : "无",
+                    bed != null ? (bed.ForPrisoners ? "囚犯床" : "普通床") : "否",
+                    p.Downed));
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 回看失败: " + e.Message);
+            }
+        }
+
         // ================= 数据 =================
 
         static Kind Classify(Pawn p)
@@ -129,6 +165,7 @@ namespace PannyTrainer
         public static void Draw(Rect inRect)
         {
             int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
+            TickWatch();
             if (_entries == null || now - _cacheTick >= 30)
             {
                 _cacheTick = now;
@@ -414,6 +451,7 @@ namespace PannyTrainer
                 Messages.Message("PannyTrainer：" + NameOf(p) + " 已加入我方。",
                     MessageTypeDefOf.PositiveEvent, false);
                 _cacheTick = int.MinValue;
+                Watch(p, Find.TickManager != null ? Find.TickManager.TicksGame : 0);
             }
             catch (Exception e)
             {
