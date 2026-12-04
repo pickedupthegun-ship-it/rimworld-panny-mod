@@ -23,6 +23,11 @@ namespace PannyTrainer
         // CompRefuelable.Fuel 是只读属性，只能反射写它的私有字段 fuel。
         static FieldInfo _turretFuelField;
 
+        // CE 化炮塔（沃芬等）的弹匣组件 CompAmmoUser 挂在炮塔"内部的枪"对象上，
+        // 而枪不是地图独立实体、不在 listerThings 里，Targets() 扫不到 —— 这正是
+        // 沃芬炮塔补不上弹的原因。这里反射取出建筑内部枪实例（CE 的 Gun 属性 / gunInt 字段）。
+        static readonly string[] GunFieldNames = { "gunInt", "gun" };
+
         static void Resolve()
         {
             if (_resolved) return;
@@ -44,6 +49,7 @@ namespace PannyTrainer
                         _magSize != null, _curMagCount != null, _reset != null));
                 }
                 _turretFuelField = typeof(CompRefuelable).GetField("fuel", Flags);
+                Log.Message("[PannyTrainer] 炮塔内枪字段探测：" + DescribeGunProbe());
             }
             catch (Exception e)
             {
@@ -195,6 +201,75 @@ namespace PannyTrainer
             return done;
         }
 
+        // CE 化炮塔（沃芬等）：弹匣组件挂在炮塔内部的枪上，枪不在地图实体列表里。
+        // 取枪的顺序：Gun 属性（CE 的 Building_TurretGunCE 有）→ gunInt / gun 字段。
+        static ThingWithComps GetGun(Thing t)
+        {
+            if (t == null) return null;
+            try
+            {
+                var type = t.GetType();
+                PropertyInfo prop = type.GetProperty("Gun", Flags);
+                if (prop != null)
+                {
+                    ThingWithComps gun = AsGun(prop.GetValue(t, null));
+                    if (gun != null) return gun;
+                }
+                for (int i = 0; i < GunFieldNames.Length; i++)
+                {
+                    FieldInfo f = type.GetField(GunFieldNames[i], Flags);
+                    if (f == null) continue;
+                    // CE 的 gunInt 是直接引用；原版炮塔的 gun 是 ThingOwner 容器
+                    ThingWithComps gun = AsGun(f.GetValue(t));
+                    if (gun != null) return gun;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        static ThingWithComps AsGun(object v)
+        {
+            ThingWithComps gun = v as ThingWithComps;
+            if (gun != null) return gun;
+            ThingOwner owner = v as ThingOwner;
+            if (owner != null)
+            {
+                foreach (Thing th in owner)
+                {
+                    ThingWithComps twc = th as ThingWithComps;
+                    if (twc != null) return twc;
+                }
+            }
+            return null;
+        }
+
+        // 启动诊断：把 Gun 访问器在各类型上的探测结果打进日志，方便排查
+        static string DescribeGunProbe()
+        {
+            var sb = new System.Text.StringBuilder();
+            Try("原版炮塔", typeof(Building_TurretGun), sb);
+            Type ce = GenTypes.GetTypeInAnyAssembly("CombatExtended.Building_TurretGunCE");
+            Try("CE炮塔", ce, sb);
+            Type wf = GenTypes.GetTypeInAnyAssembly("Wolfein.Building_AutoMortar");
+            Try("沃芬迫击炮", wf, sb);
+            return sb.Length == 0 ? "全部未命中" : sb.ToString();
+
+            void Try(string label, Type type, System.Text.StringBuilder o)
+            {
+                if (type == null) { o.Append(label + "=类型缺失 "); return; }
+                string hit = "-";
+                try
+                {
+                    if (type.GetProperty("Gun", Flags) != null) hit = "属性Gun";
+                    else if (type.GetField("gunInt", Flags) != null) hit = "字段gunInt";
+                    else if (type.GetField("gun", Flags) != null) hit = "字段gun";
+                }
+                catch { hit = "异常"; }
+                o.Append(label + "=" + hit + " ");
+            }
+        }
+
         // 返回补满的目标数量；-1 表示环境不支持
         public static int Fill()
         {
@@ -203,7 +278,14 @@ namespace PannyTrainer
             List<ThingWithComps> things = Targets();
             int done = 0;
             for (int i = 0; i < things.Count; i++)
+            {
                 done += FillThing(things[i]);
+
+                // CE 化炮塔的弹匣挂在内部枪上，本体扫不到 —— 单独取出枪再补一次
+                ThingWithComps gun = GetGun(things[i]);
+                if (gun != null && !ReferenceEquals(gun, things[i]))
+                    done += FillThing(gun);
+            }
             return done;
         }
     }
