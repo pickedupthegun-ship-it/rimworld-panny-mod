@@ -80,6 +80,49 @@ namespace PannyTrainer
             {
                 Log.Warning("[PannyTrainer] RimTalk 修正注册失败: " + e.Message);
             }
+
+            PatchMemoryDiag();
+        }
+
+        // 记忆扩展（RimTalk - Expand Memory）单独有一套客户端，出 400 时只报"请求失败"没有细节。
+        // 这里挂在它解析错误的方法上，把服务端返回的原文打出来，便于定位。
+        static void PatchMemoryDiag()
+        {
+            try
+            {
+                Type t = AccessTools.TypeByName("RimTalk.Memory.AI.Client.OpenAIClient");
+                if (t == null)
+                {
+                    Log.Message("[PannyTrainer] 未检测到 RimTalk 记忆扩展，跳过其诊断钩子。");
+                    return;
+                }
+                var m = AccessTools.Method(t, "ExtractErrorMessage");
+                if (m == null)
+                {
+                    Log.Warning("[PannyTrainer] 记忆扩展 ExtractErrorMessage 未找到。");
+                    return;
+                }
+                var h = new Harmony("panny.trainer.rimtalk.memorydiag");
+                h.Patch(m, prefix: new HarmonyMethod(typeof(RimTalkFix), nameof(MemoryErrorPrefix)));
+                Log.Message("[PannyTrainer] RimTalk 记忆扩展错误诊断钩子已注册。");
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 记忆扩展诊断钩子注册失败: " + e.Message);
+            }
+        }
+
+        public static void MemoryErrorPrefix(object[] __args)
+        {
+            try
+            {
+                if (__args == null || __args.Length == 0) return;
+                string body = __args[0] as string;
+                if (string.IsNullOrEmpty(body)) return;
+                string shown = body.Length > 900 ? body.Substring(0, 900) + "...(截断)" : body;
+                Log.Warning("[PannyTrainer][记忆扩展诊断] 服务端返回原文: " + shown);
+            }
+            catch { }
         }
     }
 }
