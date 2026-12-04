@@ -124,13 +124,9 @@ namespace PannyTrainer
             {
                 Type t = AccessTools.TypeByName("RimTalk.Memory.AI.Client.OpenAIClient");
                 if (t == null) return;
-                var ctor = AccessTools.Method(t, ".ctor");
-                if (ctor == null)
-                {
-                    var ctors = t.GetConstructors();
-                    if (ctors.Length > 0) ctor = ctors[0];
-                }
-                if (ctor == null) { Log.Warning("[PannyTrainer] 记忆扩展构造函数未找到。"); return; }
+                var ctors = t.GetConstructors();
+                if (ctors == null || ctors.Length == 0) { Log.Warning("[PannyTrainer] 记忆扩展构造函数未找到。"); return; }
+                var ctor = ctors[0];
                 var h = new Harmony("panny.trainer.rimtalk.memoryurl");
                 h.Patch(ctor, postfix: new HarmonyMethod(typeof(RimTalkFix), nameof(MemoryCtorPostfix)));
                 Log.Message("[PannyTrainer] RimTalk 记忆扩展地址校正已注册。");
