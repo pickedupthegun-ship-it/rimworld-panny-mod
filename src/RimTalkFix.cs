@@ -88,6 +88,7 @@ namespace PannyTrainer
         // 这里挂在它解析错误的方法上，把服务端返回的原文打出来，便于定位。
         static void PatchMemoryDiag()
         {
+            PatchMemoryUrl();
             try
             {
                 Type t = AccessTools.TypeByName("RimTalk.Memory.AI.Client.OpenAIClient");
@@ -109,6 +110,64 @@ namespace PannyTrainer
             catch (Exception e)
             {
                 Log.Warning("[PannyTrainer] 记忆扩展诊断钩子注册失败: " + e.Message);
+            }
+        }
+
+        // 记忆扩展的已知缺陷（2026-12-04 从其源码核实）：
+        //   OpenAIClient 构造函数里只有 path 为 "/"、"/v1"、"/v1/" 时才补 /v1/chat/completions，
+        //   像 DashScope 的 .../compatible-mode/v1 这种带前缀的路径不在判断内，
+        //   于是请求被直接发到 .../compatible-mode/v1，服务端返回 400。
+        // 这里在构造完成后把 _url 校正为完整路径。
+        static void PatchMemoryUrl()
+        {
+            try
+            {
+                Type t = AccessTools.TypeByName("RimTalk.Memory.AI.Client.OpenAIClient");
+                if (t == null) return;
+                var ctor = AccessTools.Method(t, ".ctor");
+                if (ctor == null)
+                {
+                    var ctors = t.GetConstructors();
+                    if (ctors.Length > 0) ctor = ctors[0];
+                }
+                if (ctor == null) { Log.Warning("[PannyTrainer] 记忆扩展构造函数未找到。"); return; }
+                var h = new Harmony("panny.trainer.rimtalk.memoryurl");
+                h.Patch(ctor, postfix: new HarmonyMethod(typeof(RimTalkFix), nameof(MemoryCtorPostfix)));
+                Log.Message("[PannyTrainer] RimTalk 记忆扩展地址校正已注册。");
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 记忆扩展地址校正注册失败: " + e.Message);
+            }
+        }
+
+        public static void MemoryCtorPostfix(object __instance)
+        {
+            try
+            {
+                if (__instance == null) return;
+                var f = AccessTools.Field(__instance.GetType(), "_url");
+                if (f == null) { Log.Warning("[PannyTrainer] 记忆扩展 _url 字段未找到。"); return; }
+
+                var cur = f.GetValue(__instance) as Uri;
+                if (cur == null) return;
+
+                string s = cur.AbsoluteUri.TrimEnd('/');
+                if (s.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) return;
+
+                int slash = s.LastIndexOf('/');
+                string last = slash >= 0 ? s.Substring(slash + 1) : s;
+                bool hasVersion = last.Length >= 2
+                                  && (last[0] == 'v' || last[0] == 'V')
+                                  && char.IsDigit(last[1]);
+
+                string target = hasVersion ? (s + "/chat/completions") : (s + "/v1/chat/completions");
+                f.SetValue(__instance, new Uri(target));
+                Log.Message("[PannyTrainer] 记忆扩展请求地址已校正: " + target);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 记忆扩展地址校正执行失败: " + e.Message);
             }
         }
 
