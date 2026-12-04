@@ -423,7 +423,7 @@ namespace PannyTrainer
         {
             if (Find.Selector == null) return;
             Find.Selector.ClearSelection();
-            Find.Selector.Select(p, playSound: false, force: true);
+            Find.Selector.Select(p, playSound: false);
         }
 
         // 修复装备异常：AI 装备指令把动力外骨骼（衣物）塞进了武器栏，
@@ -459,35 +459,53 @@ namespace PannyTrainer
                 }
                 if (bad.Count == 0 && nulls.Count == 0) return 0;
 
-                FieldInfo holderF = typeof(Verse.Thing).GetField("parentHolder", F);
-
-                foreach (ThingWithComps eq in bad)
+                foreach (ThingWithComps eq0 in bad)
                 {
-                    bool gone = false;
-                    // 先走正规移除（会通知各 mod），通知链炸了就退回直接摘除
-                    try { ThingWithComps tmp; gone = p.equipment.TryRemove(eq, out tmp); if (tmp != null) eq = tmp; }
-                    catch { gone = false; }
+                    ThingWithComps eq = eq0;
+                    // 先走正规移除（会通知各 mod、清持有者）。这个版本的 Remove 返回 void，
+                    // 以"列表里还在不在"判断是否成功；通知链炸了也算已摘除。
+                    bool gone;
+                    try { p.equipment.Remove(eq); gone = !inner.Contains(eq); }
+                    catch { gone = !inner.Contains(eq); }
                     if (!gone)
                     {
-                        try { gone = p.equipment.Remove(eq); } catch { gone = false; }
-                    }
-                    if (!gone)
-                    {
-                        try { gone = inner.Remove(eq); } catch { gone = false; }
-                        if (gone && holderF != null) { try { holderF.SetValue(eq, null); } catch { } }
+                        // 最后手段：直接从内部列表摘
+                        try { inner.Remove(eq); gone = true; } catch { gone = false; }
                     }
                     if (gone)
                     {
                         // 放回脚下地面，避免直接 Destroy 丢物品
-                        if (p.Map != null && eq.Spawned) eq.DeSpawn();
+                        bool placed = false;
                         if (p.Map != null)
-                            GenPlace.TryPlaceThing(eq, p.Position, p.Map, ThingPlaceMode.Direct);
+                        {
+                            try { placed = GenPlace.TryPlaceThing(eq, p.Position, p.Map, ThingPlaceMode.Direct); }
+                            catch { placed = false; }
+                            if (!placed)
+                            {
+                                // TryPlaceThing 要求 ParentHolder 为空， Remove 后仍占着就反射清一次再试
+                                try
+                                {
+                                    PropertyInfo ph = typeof(Verse.Thing).GetProperty("ParentHolder",
+                                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                    if (ph != null && ph.CanWrite) ph.SetValue(eq, null);
+                                    else
+                                    {
+                                        FieldInfo pf = typeof(Verse.Thing).GetField("parentHolder",
+                                            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                        if (pf != null) pf.SetValue(eq, null);
+                                    }
+                                    placed = GenPlace.TryPlaceThing(eq, p.Position, p.Map, ThingPlaceMode.Direct);
+                                }
+                                catch { placed = false; }
+                                if (!placed) { try { eq.Destroy(); } catch { } }
+                            }
+                        }
                         n++;
                         Log.Message(string.Format("[PannyTrainer] 修复装备：已从 {0} 武器栏取出 {1}",
                             NameOf(p), eq.LabelShort));
                     }
                 }
-                // 清掉 null 占位
+                // 清掉残留的衣物和 null 占位（正规移除全部失败时的最后手段）
                 for (int i = inner.Count - 1; i >= 0; i--)
                 {
                     if (inner[i] == null) { inner.RemoveAt(i); n++; }
@@ -497,7 +515,7 @@ namespace PannyTrainer
 
                 if (n > 0 && p.CurJob != null && p.CurJob.def != null && p.CurJob.def.defName == "Equip")
                 {
-                    try { p.jobs.EndCurrentJob(RimWorld.JobCondition.InterruptForced); } catch { }
+                    try { p.jobs.EndCurrentJob(Verse.AI.JobCondition.InterruptForced); } catch { }
                 }
             }
             catch (Exception e)
@@ -508,11 +526,18 @@ namespace PannyTrainer
         }
 
         // 只认一种已确认的坏状态：衣物（带 CompApparel 组件的东西）卡进了武器栏。
-        // 枪、盾牌等其它物品一律不动，避免误拆。
+        // 枪、盾牌等其它物品一律不动，避免误拆。用组件名字符串匹配（移植版避免直接引用类型）。
         static bool IsApparel(ThingWithComps eq)
         {
             if (eq == null || eq.def == null) return false;
-            return eq.def.HasComp(typeof(CompApparel));
+            try
+            {
+                if (eq.AllComps != null)
+                    foreach (ThingComp c in eq.AllComps)
+                        if (c != null && c.GetType().Name == "CompApparel") return true;
+            }
+            catch { }
+            return false;
         }
 
         static void TryRecruit(Pawn p)
