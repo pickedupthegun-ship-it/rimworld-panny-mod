@@ -22,6 +22,8 @@ namespace PannyTrainer
             Log.Message("[PannyTrainer] 主窗口补丁注册完成。");
             // 黑科技温度建筑的空引用防护（对方 mod 的 bug，这里兜一层）
             TempGuard.PatchHkj();
+            // RimTalk 自定义接口地址拼接修正（修千问等服务商的 404/400）
+            RimTalkFix.Patch();
         }
         private static void AddComponent(Game __instance)
         {
