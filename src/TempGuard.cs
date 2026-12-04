@@ -24,6 +24,7 @@ namespace PannyTrainer
         static int _frames;
         static int _fixedTotal;
         static bool _warned;
+        static string _firstDetail;
 
         public static void TickGuard()
         {
@@ -46,16 +47,36 @@ namespace PannyTrainer
                         Room room = rooms[i];
                         if (room == null || room.CellCount < 1) continue;
 
+                        // 室外区域温度由天气决定，压回去下一帧就会被重新覆盖，属于无效修正
+                        // （实测会导致每 0.5 秒触发一次、累计上千次的空转），必须跳过。
+                        bool outdoor;
+                        try { outdoor = room.UsesOutdoorTemperature; } catch { outdoor = true; }
+                        if (outdoor) continue;
+
                         float t;
                         try { t = room.Temperature; } catch { continue; }
 
                         if (t > MaxTemp)
                         {
-                            try { room.Temperature = MaxTemp; fixedCount++; } catch { }
+                            try
+                            {
+                                if (_firstDetail == null)
+                                    _firstDetail = "首个房间 " + (room.Cells.Count > 0 ? room.Cells[0].ToString() : "?")
+                                                   + " 温度 " + t.ToString("F1") + "℃ → " + MaxTemp;
+                                room.Temperature = MaxTemp; fixedCount++;
+                            }
+                            catch { }
                         }
                         else if (t < MinTemp)
                         {
-                            try { room.Temperature = MinTemp; fixedCount++; } catch { }
+                            try
+                            {
+                                if (_firstDetail == null)
+                                    _firstDetail = "首个房间 " + (room.Cells.Count > 0 ? room.Cells[0].ToString() : "?")
+                                                   + " 温度 " + t.ToString("F1") + "℃ → " + MinTemp;
+                                room.Temperature = MinTemp; fixedCount++;
+                            }
+                            catch { }
                         }
 
                         if (fixedCount >= MaxFixPerPass) break;
@@ -66,7 +87,10 @@ namespace PannyTrainer
                 if (fixedCount > 0)
                 {
                     _fixedTotal += fixedCount;
-                    Log.Warning("[PannyTrainer] 温度熔断：修正 " + fixedCount + " 个房间（累计 " + _fixedTotal + " 次）");
+                    // 用 Message 而非 Warning：Warning 会在游戏里弹黄字，纯属打扰
+                    Log.Message("[PannyTrainer] 温度熔断：修正 " + fixedCount + " 个房间（累计 " + _fixedTotal + " 次）"
+                                + (_firstDetail == null ? "" : " | " + _firstDetail));
+                    _firstDetail = null;
                 }
             }
             catch (Exception e)
