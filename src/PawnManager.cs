@@ -210,6 +210,20 @@ namespace PannyTrainer
             if (Widgets.ButtonText(new Rect(inRect.x + 348f, y, 80f, 24f), "刷新"))
                 _cacheTick = -99999;
 
+            if (Widgets.ButtonText(new Rect(inRect.x + 434f, y, 120f, 24f), "修复装备异常(全图)"))
+            {
+                int fixedCount = 0;
+                if (Find.CurrentMap != null)
+                {
+                    foreach (Pawn px in Find.CurrentMap.mapPawns.AllPawnsSpawned)
+                        if (px != null && !px.Dead) fixedCount += StripBadEquipment(px);
+                }
+                Messages.Message(fixedCount > 0
+                    ? "PannyTrainer：已从武器栏取出 " + fixedCount + " 件衣物类物品（放回地面）。"
+                    : "PannyTrainer：没有发现卡进武器栏的衣物。",
+                    fixedCount > 0 ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
+            }
+
             // ---- 列表（手动画滚动区）
             var outer = new Rect(inRect.x, y + 30f, inRect.width, inRect.height - 30f);
 
@@ -296,7 +310,7 @@ namespace PannyTrainer
             {
                 right -= BtnW;
                 if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "选"))
-                    if (Find.Selector != null) Find.Selector.Select(p);
+                    SelectOnly(p);
 
                 right -= BtnW;
                 if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "治"))
@@ -327,7 +341,7 @@ namespace PannyTrainer
             // ---- 左侧：名字 + 摘要
             float nameW = 220f;
             if (Widgets.ButtonText(new Rect(view.x, by, nameW, BtnH), NameOf(p)))
-                if (Find.Selector != null) Find.Selector.Select(p);
+                SelectOnly(p);
 
             float infoW = right - (view.x + nameW) - 8f;
             Widgets.Label(new Rect(view.x + nameW + 6f, by, infoW, BtnH), Describe(p, e));
@@ -402,6 +416,104 @@ namespace PannyTrainer
         }
 
         // ================= 动作 =================
+
+        // 面板里的「选」：先清空游戏里已有的选择框再单选，
+        // 否则双击/连点会把多个单位加进同一个选择框（Select 默认追加）。
+        static void SelectOnly(Pawn p)
+        {
+            if (Find.Selector == null) return;
+            Find.Selector.ClearSelection();
+            Find.Selector.Select(p, playSound: false, force: true);
+        }
+
+        // 修复装备异常：AI 装备指令把动力外骨骼（衣物）塞进了武器栏，
+        // 添加流程中途空引用炸掉，物品留在武器栏里 → 该单位每帧 tick 爆异常，
+        // 卡成"无法操控"。这里把衣物从武器栏摘出来放回地面，并清掉空引用占位。
+        static int StripBadEquipment(Pawn p)
+        {
+            if (p.equipment == null) return 0;
+            int n = 0;
+            try
+            {
+                const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                System.Collections.IList inner = null;
+                // innerList 在泛型基类 ThingOwner<T> 上，沿继承链找
+                Type tt = p.equipment.GetType();
+                while (tt != null && inner == null)
+                {
+                    FieldInfo listF = tt.GetField("innerList", F);
+                    if (listF != null) inner = listF.GetValue(p.equipment) as System.Collections.IList;
+                    tt = tt.BaseType;
+                }
+                if (inner == null || inner.Count == 0) return 0;
+
+                // 找坏成员：衣物，或 null 占位
+                var bad = new List<ThingWithComps>();
+                var nulls = new List<object>();
+                for (int i = 0; i < inner.Count; i++)
+                {
+                    object o = inner[i];
+                    if (o == null) { nulls.Add(o); continue; }
+                    ThingWithComps eq = o as ThingWithComps;
+                    if (eq != null && IsApparel(eq)) bad.Add(eq);
+                }
+                if (bad.Count == 0 && nulls.Count == 0) return 0;
+
+                FieldInfo holderF = typeof(Verse.Thing).GetField("parentHolder", F);
+
+                foreach (ThingWithComps eq in bad)
+                {
+                    bool gone = false;
+                    // 先走正规移除（会通知各 mod），通知链炸了就退回直接摘除
+                    try { ThingWithComps tmp; gone = p.equipment.TryRemove(eq, out tmp); if (tmp != null) eq = tmp; }
+                    catch { gone = false; }
+                    if (!gone)
+                    {
+                        try { gone = p.equipment.Remove(eq); } catch { gone = false; }
+                    }
+                    if (!gone)
+                    {
+                        try { gone = inner.Remove(eq); } catch { gone = false; }
+                        if (gone && holderF != null) { try { holderF.SetValue(eq, null); } catch { } }
+                    }
+                    if (gone)
+                    {
+                        // 放回脚下地面，避免直接 Destroy 丢物品
+                        if (p.Map != null && eq.Spawned) eq.DeSpawn();
+                        if (p.Map != null)
+                            GenPlace.TryPlaceThing(eq, p.Position, p.Map, ThingPlaceMode.Direct);
+                        n++;
+                        Log.Message(string.Format("[PannyTrainer] 修复装备：已从 {0} 武器栏取出 {1}",
+                            NameOf(p), eq.LabelShort));
+                    }
+                }
+                // 清掉 null 占位
+                for (int i = inner.Count - 1; i >= 0; i--)
+                {
+                    if (inner[i] == null) { inner.RemoveAt(i); n++; }
+                }
+                if (nulls.Count > 0)
+                    Log.Message("[PannyTrainer] 修复装备：已清理 " + NameOf(p) + " 武器栏空引用占位 " + nulls.Count + " 个。");
+
+                if (n > 0 && p.CurJob != null && p.CurJob.def != null && p.CurJob.def.defName == "Equip")
+                {
+                    try { p.jobs.EndCurrentJob(RimWorld.JobCondition.InterruptForced); } catch { }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 修复装备异常失败: " + e.Message);
+            }
+            return n;
+        }
+
+        // 只认一种已确认的坏状态：衣物（带 CompApparel 组件的东西）卡进了武器栏。
+        // 枪、盾牌等其它物品一律不动，避免误拆。
+        static bool IsApparel(ThingWithComps eq)
+        {
+            if (eq == null || eq.def == null) return false;
+            return eq.def.HasComp(typeof(CompApparel));
+        }
 
         static void TryRecruit(Pawn p)
         {
