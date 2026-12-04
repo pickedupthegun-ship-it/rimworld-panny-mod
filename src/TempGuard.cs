@@ -56,13 +56,23 @@ namespace PannyTrainer
                         float t;
                         try { t = room.Temperature; } catch { continue; }
 
+                        // 只在首次需要记录时才去取一个坐标（Cells 是不可索引集合）
+                        string cellStr = "?";
+                        if ((t > MaxTemp || t < MinTemp) && _firstDetail == null)
+                        {
+                            try
+                            {
+                                foreach (IntVec3 cc in room.Cells) { cellStr = cc.ToString(); break; }
+                            }
+                            catch { }
+                        }
+
                         if (t > MaxTemp)
                         {
                             try
                             {
                                 if (_firstDetail == null)
-                                    _firstDetail = "首个房间 " + (room.Cells.Count > 0 ? room.Cells[0].ToString() : "?")
-                                                   + " 温度 " + t.ToString("F1") + "℃ → " + MaxTemp;
+                                    _firstDetail = "首个房间 " + cellStr + " 温度 " + t.ToString("F1") + "℃ → " + MaxTemp;
                                 room.Temperature = MaxTemp; fixedCount++;
                             }
                             catch { }
@@ -72,8 +82,7 @@ namespace PannyTrainer
                             try
                             {
                                 if (_firstDetail == null)
-                                    _firstDetail = "首个房间 " + (room.Cells.Count > 0 ? room.Cells[0].ToString() : "?")
-                                                   + " 温度 " + t.ToString("F1") + "℃ → " + MinTemp;
+                                    _firstDetail = "首个房间 " + cellStr + " 温度 " + t.ToString("F1") + "℃ → " + MinTemp;
                                 room.Temperature = MinTemp; fixedCount++;
                             }
                             catch { }
