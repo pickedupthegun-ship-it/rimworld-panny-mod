@@ -255,6 +255,18 @@ namespace PannyTrainer
             Text.Font = GameFont.Tiny;
             l.Label("   纯视觉，不影响作物生长、太阳能发电与光照心情。");
             Text.Font = GameFont.Small;
+            l.Gap(10f);
+
+            if (l.ButtonText("温度熔断：" + (TrainerSettings.TempGuard ? "开（点此关闭）" : "关（点此开启）")))
+            {
+                TrainerSettings.TempGuard = !TrainerSettings.TempGuard;
+                TrainerSettings.Save();
+                Log.Message("[PannyTrainer] 温度熔断：" + (TrainerSettings.TempGuard ? "开" : "关"));
+            }
+            Text.Font = GameFont.Tiny;
+            l.Label("   房间温度超过 " + TempGuard.MaxTemp + "℃ 或低于 " + TempGuard.MinTemp
+                + "℃ 时自动压回 " + TempGuard.ClampMax + "~" + TempGuard.ClampMin + "℃。");
+            Text.Font = GameFont.Small;
 
             l.Gap(12f);
             Text.Font = GameFont.Tiny;
