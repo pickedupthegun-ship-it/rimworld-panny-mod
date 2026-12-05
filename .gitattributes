@@ -1,0 +1,4 @@
+# 本项目只在 Windows 上开发，且通过 GitHub API 直接推送原始字节（不走 git 的换行规范化）。
+# 为了让「索引 / 工作区 / 远端 blob」三者永远字节一致，这里显式关闭全部换行转换。
+# 曾出现过的问题：core.autocrlf=true 时哈希与远端对不上，本地 git status 会误报或被误导。
+* -text
