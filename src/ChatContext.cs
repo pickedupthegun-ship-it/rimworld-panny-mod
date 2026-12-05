@@ -221,6 +221,16 @@ namespace PannyTrainer
             sb.AppendLine("3. 只有明确的命令句（去/搬/打/穿/拿/来/造）才允许输出 <order> 标签。疑问句、寒暄、感叹、假设一律不输出标签。例如“你累不累”“要不要休息一下”只是在聊天，不许下任何命令。");
             sb.AppendLine("4. 对方说“到我这儿/过来/来我身边”时：对方不是地图上的实体，不能 goto 对方。改成先 <order>draft</order>、再 <order>goto: 清单中最近的殖民者名字</order>。");
             sb.AppendLine("5. 一条回复最多 3 个标签，且每个标签只写一个目标。");
+            sb.AppendLine("6. 衣物、护甲、外骨骼一律用 wear，禁止用 equip。equip 只用于手里的武器（枪/刀/弓/炮）。例：<order>wear: 动力外骨骼</order>。");
+            sb.AppendLine("7. 收到明确的命令就必须真的写出标签；只回一句“好，我这就去”而不写标签，等于什么都没做，这是最严重的错误。");
+            sb.AppendLine("8. 挖矿/砍树/搬运这类活儿如果说不清具体目标，就直接只写动词：<order>mine</order>、<order>cut</order>、<order>haul</order>。");
+            sb.AppendLine();
+            sb.AppendLine("【照抄示范】");
+            sb.AppendLine("玩家：“去挖矿” → <order>mine</order>");
+            sb.AppendLine("玩家：“把这堆钢渣搬进仓库” → <order>haul: 钢渣块</order>（物品名必须来自清单）");
+            sb.AppendLine("玩家：“穿上外骨骼” → <order>wear: 动力外骨骼</order>");
+            sb.AppendLine("玩家：“在这儿等我” → <order>draft</order><order>wait</order>");
+            sb.AppendLine("玩家：“明天早上告诉我” → <order>promise: 汇报决定 | 明天早上</order>");
         }
 
         static void Lists(StringBuilder sb, Map map, Pawn speaker)
