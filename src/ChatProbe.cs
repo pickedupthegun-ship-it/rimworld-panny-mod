@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using HarmonyLib;
 using UnityEngine;
 using Verse;
 
@@ -224,7 +225,7 @@ namespace PannyTrainer
         {
             Map map = Find.CurrentMap;
             if (map == null) return null;
-            List<Pawn> pool = map.mapPawns.AllPawnsSpawned;
+            List<Pawn> pool = map.mapPawns.AllPawnsSpawned.ToList();
             for (int i = 0; i < pool.Count; i++)
             {
                 Pawn p = pool[i];
