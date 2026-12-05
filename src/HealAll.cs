@@ -35,6 +35,8 @@ namespace PannyTrainer
                 __instance.components.Add(new AutoRefillComponent(__instance));
             if (!__instance.components.OfType<TempGuardComponent>().Any())
                 __instance.components.Add(new TempGuardComponent(__instance));
+            if (!__instance.components.OfType<ChatProbeComponent>().Any())
+                __instance.components.Add(new ChatProbeComponent(__instance));
         }
     }
 
