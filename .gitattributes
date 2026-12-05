@@ -2,3 +2,13 @@
 # 为了让「索引 / 工作区 / 远端 blob」三者永远字节一致，这里显式关闭全部换行转换。
 # 曾出现过的问题：core.autocrlf=true 时哈希与远端对不上，本地 git status 会误报或被误导。
 * -text
+
+# -text 会让 git 把文件当二进制显示差异；下面把常见文本类型标记为可文本比较。
+# 注意：diff 属性只影响展示，不改变存储字节。
+*.cs       diff
+*.csproj   diff
+*.xml      diff
+*.md       diff
+*.yml      diff
+*.py       diff
+*.txt      diff
