@@ -59,27 +59,24 @@ namespace PannyTrainer
                 }
                 if (crew == null) { Log.Warning("[PannyTrainer] 自测: 没有空闲殖民者可上车"); return; }
 
-                // 取 VehicleRole（炮手位）
+                // 取乘员位：VehiclePawn.handlers 里每个 VehicleRoleHandler 有 roleKey/role
                 object role = null;
-                for (int c = 0; c < vehicle.AllComps.Count; c++)
+                var fh = vehicle.GetType().GetField("handlers",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                var en = fh != null ? fh.GetValue(vehicle) as System.Collections.IEnumerable : null;
+                if (en != null)
                 {
-                    object rcomp = vehicle.AllComps[c];
-                    if (rcomp.GetType().Name != "CompVehicleRoles") continue;
-                    object roles = rcomp.GetType().GetProperty("Roles",
-                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).GetValue(rcomp, null);
-                    var en = roles as System.Collections.IEnumerable;
-                    if (en == null) continue;
-                    foreach (object r in en)
+                    foreach (object h in en)
                     {
-                        System.Reflection.PropertyInfo k = r.GetType().GetProperty("key");
-                        if (k == null) k = r.GetType().GetProperty("Key");
-                        string ks = k != null ? System.Convert.ToString(k.GetValue(r, null)) : "";
-                        if (ks != null && ks.ToLowerInvariant().Contains("gunner")) { role = r; break; }
-                        if (role == null) role = r;
+                        System.Reflection.FieldInfo fk = h.GetType().GetField("roleKey",
+                            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                        object kv = fk != null ? fk.GetValue(h) : null;
+                        string ks = kv != null ? kv.ToString() : "";
+                        if (ks.ToLowerInvariant().Contains("gunner")) { role = h; break; }
+                        if (role == null) role = h;
                     }
-                    break;
                 }
-                if (role == null) { Log.Warning("[PannyTrainer] 自测: 没找到乘员角色对象（CompVehicleRoles/Roles）"); return; }
+                if (role == null) { Log.Warning("[PannyTrainer] 自测: 没找到 handlers/VehicleRoleHandler"); return; }
 
                 const System.Reflection.BindingFlags F2 =
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
