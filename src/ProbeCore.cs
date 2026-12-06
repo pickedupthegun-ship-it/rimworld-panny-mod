@@ -90,21 +90,38 @@ namespace PannyTrainer
                 MethodInfo m = null;
                 object arg = null;
 
-                // ① 名字含 LoadGameFromSaveFile 且只有 1 个参数：按参数类型自动适配字符串/FileInfo/其它
+                // ① 精确名 LoadGameFromSaveFile（它会排长事件，主菜单可用）
+                //    注意：本版还有个 LoadGameFromSaveFileNow，那是"已经在游戏里"才用的，
+                //    从主菜单直接调它会抛 UIRoot_Entry → UIRoot_Play 转换失败（12-06 踩坑）。
+                MethodInfo m = null;
+                object arg = null;
+
                 for (int i = 0; i < ms.Length; i++)
                 {
-                    if (ms[i].Name.IndexOf("LoadGameFromSaveFile", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    if (ms[i].Name != "LoadGameFromSaveFile") continue;
                     ParameterInfo[] ps = ms[i].GetParameters();
-                    if (ps.Length != 1) continue;
-                    Type pt = ps[0].ParameterType;
-                    if (pt == typeof(string)) { m = ms[i]; arg = passPath; break; }
-                    if (pt == typeof(FileInfo)) { m = ms[i]; arg = new FileInfo(passPath); break; }
-                    try
+                    if (ps.Length != 1 || ps[0].ParameterType != typeof(string)) continue;
+                    m = ms[i]; arg = passPath; break;
+                }
+
+                // ② 名字含 LoadGameFromSaveFile 且只有 1 个参数：按参数类型自动适配字符串/FileInfo/其它
+                if (m == null)
+                {
+                    for (int i = 0; i < ms.Length; i++)
                     {
-                        ConstructorInfo ci = pt.GetConstructor(new[] { typeof(string) });
-                        if (ci != null) { m = ms[i]; arg = ci.Invoke(new object[] { passPath }); break; }
+                        if (ms[i].Name.IndexOf("LoadGameFromSaveFile", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        ParameterInfo[] ps = ms[i].GetParameters();
+                        if (ps.Length != 1) continue;
+                        Type pt = ps[0].ParameterType;
+                        if (pt == typeof(string)) { m = ms[i]; arg = passPath; break; }
+                        if (pt == typeof(FileInfo)) { m = ms[i]; arg = new FileInfo(passPath); break; }
+                        try
+                        {
+                            ConstructorInfo ci = pt.GetConstructor(new[] { typeof(string) });
+                            if (ci != null) { m = ms[i]; arg = ci.Invoke(new object[] { passPath }); break; }
+                        }
+                        catch { }
                     }
-                    catch { }
                 }
 
                 // ② 退路：GameDataSaveLoader.LoadGame(string)
@@ -130,7 +147,7 @@ namespace PannyTrainer
                 }
 
                 _busy = true;
-                Write("开始读档：" + path + "  用 " + m.DeclaringType.Name + "." + m.Name);
+                Write("开始读档：" + path + "  用 " + m.DeclaringType.Name + "." + m.Name + Environment.NewLine + "（本版读档类全部静态方法：" + sig + "）");
                 Log.Message("[Probe] 文件驱动读档：" + path + " → " + m.DeclaringType.Name + "." + m.Name);
                 m.Invoke(null, new[] { arg });
             }
