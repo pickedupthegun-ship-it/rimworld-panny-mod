@@ -39,7 +39,7 @@ namespace PannyTrainer
         static Type _compType, _ratesType, _sourceType;
         static MethodInfo _applyMethod, _patchApplyMethod;
         static MethodInfo _tryGetTemp, _addTempDelta;
-        static FieldInfo _fSources, _fRates, _fTempRate, _fCellIndex, _fOwner;
+        static FieldInfo _fSources, _fLock, _fRates, _fTempRate, _fCellIndex, _fOwner;
         static PropertyInfo _pValues;
 
         static bool _inited, _ready;
@@ -82,6 +82,7 @@ namespace PannyTrainer
                 }
 
                 _fSources = AccessTools.Field(_compType, "continuousSources");
+                _fLock = AccessTools.Field(_compType, "continuousSourcesLock");
                 _fRates = AccessTools.Field(_sourceType, "RatesPerTick");
                 _fCellIndex = AccessTools.Field(_sourceType, "CellIndex");
                 _fOwner = AccessTools.Field(_sourceType, "Owner");
@@ -163,8 +164,15 @@ namespace PannyTrainer
         static void ClampSourcesPrefix(object __instance)
         {
             if (!_ready || __instance == null) return;
+            object lk = null;
+            bool taken = false;
             try
             {
+                if (_fLock != null)
+                {
+                    lk = _fLock.GetValue(__instance);
+                    if (lk != null) taken = System.Threading.Monitor.TryEnter(lk, 5);
+                }
                 object dict = _fSources.GetValue(__instance);
                 if (dict == null) return;
                 object values = _pValues.GetValue(dict, null);
@@ -206,6 +214,10 @@ namespace PannyTrainer
                     Log.Warning("[PannyTrainer] 热源熔断执行失败（本次游戏内不再重复提示）: " + e.Message);
                 }
             }
+            finally
+            {
+                if (taken) System.Threading.Monitor.Exit(lk);
+            }
         }
 
         // 兜底：把热源格子的残余温度拉回可玩范围
@@ -224,6 +236,11 @@ namespace PannyTrainer
                     int width = EngineWidth(comp);
                     if (width <= 0) continue;
 
+                    object lk = _fLock != null ? _fLock.GetValue(comp) : null;
+                    bool taken = false;
+                    if (lk != null) taken = System.Threading.Monitor.TryEnter(lk, 5);
+                    try
+                    {
                     object dict = _fSources.GetValue(comp);
                     if (dict == null) continue;
                     object values = _pValues.GetValue(dict, null);
@@ -249,6 +266,11 @@ namespace PannyTrainer
                         if (d < -MaxStepPerPass) d = -MaxStepPerPass;
                         _addTempDelta.Invoke(null, new object[] { map, cell, d });
                         cooled++;
+                    }
+                    }
+                    finally
+                    {
+                        if (taken) System.Threading.Monitor.Exit(lk);
                     }
                 }
 
