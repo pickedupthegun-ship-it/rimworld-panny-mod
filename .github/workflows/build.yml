@@ -37,6 +37,12 @@ jobs:
           path: out/PannyTrainer.dll
           if-no-files-found: error
 
+      - name: Build UnityEngine facade
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet build compat/facade/CoreModule.csproj -c Release -o out_facade 2>&1 | tee facade_log.txt
+
       - name: Build VehiclesCompat (CE×VF 兼容层)
         shell: bash
         run: |
