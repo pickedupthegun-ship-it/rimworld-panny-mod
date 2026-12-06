@@ -17,7 +17,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="src\*.cs" />
+    <Compile Include="src\VehiclesCompat.cs" />
+    <Compile Include="src\GravityFactorPatch.cs" />
+    <Compile Include="src\VehicleSettings.cs" />
+    <!-- VehicleArmorPatch 按另一个 VF 版本编写（VehicleStatHandler 成员对不上），与"能否开火"无关，先排除 -->
   </ItemGroup>
 
   <ItemGroup>
