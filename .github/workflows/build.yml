@@ -36,3 +36,24 @@ jobs:
           name: PannyTrainer
           path: out/PannyTrainer.dll
           if-no-files-found: error
+
+      - name: Build VehiclesCompat (CE×VF 兼容层)
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet build compat/VehiclesCompat.csproj -c Release -o out_compat 2>&1 | tee compat_log.txt
+
+      - name: Upload compat log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-log
+          path: compat_log.txt
+          if-no-files-found: warn
+
+      - name: Upload VehiclesCompat DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: VehiclesCompat
+          path: out_compat/VehiclesCompat.dll
+          if-no-files-found: error
