@@ -37,6 +37,9 @@ namespace PannyTrainer
                 __instance.components.Add(new TempGuardComponent(__instance));
             if (!__instance.components.OfType<ChatProbeComponent>().Any())
                 __instance.components.Add(new ChatProbeComponent(__instance));
+            // 文件驱动总控探针（命令 + 状态快照），见 ProbeCore.cs
+            if (!__instance.components.OfType<ProbeComponent>().Any())
+                __instance.components.Add(new ProbeComponent(__instance));
         }
     }
 
