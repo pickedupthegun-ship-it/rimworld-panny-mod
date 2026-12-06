@@ -90,12 +90,7 @@ namespace PannyTrainer
                 MethodInfo m = null;
                 object arg = null;
 
-                // ① 精确名 LoadGameFromSaveFile（它会排长事件，主菜单可用）
-                //    注意：本版还有个 LoadGameFromSaveFileNow，那是"已经在游戏里"才用的，
-                //    从主菜单直接调它会抛 UIRoot_Entry → UIRoot_Play 转换失败（12-06 踩坑）。
-                MethodInfo m = null;
-                object arg = null;
-
+                // ① 精确名 LoadGameFromSaveFile（它排长事件，主菜单可用）
                 for (int i = 0; i < ms.Length; i++)
                 {
                     if (ms[i].Name != "LoadGameFromSaveFile") continue;
