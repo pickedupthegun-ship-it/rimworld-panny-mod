@@ -26,6 +26,17 @@ namespace PannyTrainer
                     h.Patch(mEntry, postfix: new HarmonyMethod(typeof(ProbeMenu), nameof(ProbeMenu.OnEntryUpdate)));
                 else
                     Log.Warning("[PannyTrainer] Root_Entry.Update 未找到，文件驱动读档不可用");
+
+                // 读档时吞掉 Messages（菜单期 UIRoot_Entry 会被 Messages 内部强转成 UIRoot_Play 而崩）
+                int msgPatched = 0;
+                MethodInfo[] msgMethods = typeof(Messages).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                for (int i = 0; i < msgMethods.Length; i++)
+                {
+                    if (msgMethods[i].Name != "Message") continue;
+                    h.Patch(msgMethods[i], prefix: new HarmonyMethod(typeof(ProbeMenu), nameof(ProbeMenu.MessagePrefix)));
+                    msgPatched++;
+                }
+                Log.Message("[PannyTrainer] Messages 静音钩子已挂 " + msgPatched + " 个");
             }
             catch (Exception e)
             {

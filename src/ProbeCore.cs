@@ -144,7 +144,11 @@ namespace PannyTrainer
                 _busy = true;
                 Write("开始读档：" + path + "  用 " + m.DeclaringType.Name + "." + m.Name + Environment.NewLine + "（本版读档类全部静态方法：" + sig + "）");
                 Log.Message("[Probe] 文件驱动读档：" + path + " → " + m.DeclaringType.Name + "." + m.Name);
-                m.Invoke(null, new[] { arg });
+                Suppressing = true;
+                try { m.Invoke(null, new[] { arg }); }
+                finally { Suppressing = false; }
+                EnsurePlayRoot();
+                Write("读档调用完成：" + path + Environment.NewLine + "程序状态：" + Current.ProgramState);
             }
             catch (Exception e)
             {
@@ -158,6 +162,33 @@ namespace PannyTrainer
         {
             try { File.WriteAllText(ResultPath, s, new UTF8Encoding(false)); }
             catch { }
+        }
+
+        // 主菜单阶段 Find.UIRoot 是 UIRoot_Entry，而 Messages.Message 内部会强转 UIRoot_Play，
+        // 一点就会抛 InvalidCastException（这就是 12-06 一直读档失败的真正原因）。
+        // 读档期间把这些提示消息全部吞掉，读完再恢复。
+        public static bool Suppressing;
+        public static bool MessagePrefix() { return !Suppressing; }
+
+        static void EnsurePlayRoot()
+        {
+            try
+            {
+                if (Current.ProgramState == ProgramState.Playing) return;
+                Type up = AccessTools.TypeByName("RimWorld.UIRoot_Play");
+                if (up == null) return;
+                object root = Activator.CreateInstance(up);
+                MethodInfo init = up.GetMethod("Init", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (init != null) init.Invoke(root, null);
+                PropertyInfo p = AccessTools.Property(typeof(Find), "UIRoot");
+                if (p != null && p.CanWrite) p.SetValue(null, root);
+                Current.ProgramState = ProgramState.Playing;
+                Log.Message("[Probe] 已切到 UIRoot_Play（程序状态 " + Current.ProgramState + "）");
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[Probe] 切 UIRoot_Play 失败：" + (e.InnerException ?? e).Message);
+            }
         }
     }
 
