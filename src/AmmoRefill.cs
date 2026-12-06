@@ -273,20 +273,146 @@ namespace PannyTrainer
         // 返回补满的目标数量；-1 表示环境不支持
         public static int Fill()
         {
-            if (!Supported) return -1;
-
-            List<ThingWithComps> things = Targets();
             int done = 0;
-            for (int i = 0; i < things.Count; i++)
-            {
-                done += FillThing(things[i]);
+            bool ceEnv = Supported;
 
-                // CE 化炮塔的弹匣挂在内部枪上，本体扫不到 —— 单独取出枪再补一次
-                ThingWithComps gun = GetGun(things[i]);
-                if (gun != null && !ReferenceEquals(gun, things[i]))
-                    done += FillThing(gun);
+            if (ceEnv)
+            {
+                List<ThingWithComps> things = Targets();
+                for (int i = 0; i < things.Count; i++)
+                {
+                    done += FillThing(things[i]);
+
+                    // CE 化炮塔的弹匣挂在内部枪上，本体扫不到 —— 单独取出枪再补一次
+                    ThingWithComps gun = GetGun(things[i]);
+                    if (gun != null && !ReferenceEquals(gun, things[i]))
+                        done += FillThing(gun);
+                }
+            }
+
+            // 载具（Vanilla Vehicles Expanded 等）走自己的一套弹匣，跟 CE 无关，单独处理
+            done += FillVehicles();
+
+            if (!ceEnv && done == 0) return -1;
+            return done;
+        }
+
+        // ---- 载具炮塔补弹（VVE / Vehicle Framework） ----
+        // 载具炮塔不是 CE 的 CompAmmoUser，也没有 CompRefuelable：它把"已装填发数"存在
+        // Vehicles.VehicleTurret 的 shellCount 字段里，容量来自 VehicleTurretDef.magazineCapacity。
+        // 所以只能反射这门炮的字段，或者调用它自己的 SetMagazineCount(int)。
+
+        static readonly HashSet<string> _vehicleLogged = new HashSet<string>();
+
+        static int FillVehicles()
+        {
+            Map map = Find.CurrentMap;
+            if (map == null || map.mapPawns == null) return 0;
+
+            int done = 0;
+            List<Pawn> all = map.mapPawns.AllPawnsSpawned;
+            for (int i = 0; i < all.Count; i++)
+            {
+                Pawn p = all[i];
+                if (p == null || p.Dead || !p.Spawned) continue;
+                if (p.Faction != Faction.OfPlayer) continue;
+                if (!p.GetType().Name.Contains("Vehicle")) continue;
+                done += FillOneVehicle(p);
             }
             return done;
+        }
+
+        static int FillOneVehicle(Pawn vehicle)
+        {
+            int done = 0;
+            try
+            {
+                List<ThingComp> comps = vehicle.AllComps;
+                if (comps == null) return 0;
+
+                for (int c = 0; c < comps.Count; c++)
+                {
+                    ThingComp comp = comps[c];
+                    if (comp == null) continue;
+                    if (comp.GetType().Name != "CompVehicleTurrets") continue;
+
+                    PropertyInfo pTurrets = comp.GetType().GetProperty("Turrets", Flags);
+                    if (pTurrets == null) continue;
+                    object raw = pTurrets.GetValue(comp, null);
+                    System.Collections.IEnumerable turrets = raw as System.Collections.IEnumerable;
+                    if (turrets == null) continue;
+
+                    foreach (object t in turrets)
+                    {
+                        if (t == null) continue;
+                        done += FillOneTurret(vehicle, t);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.WarningOnce("[PannyTrainer] 载具补弹失败: " + e.Message, 0x5A17D0);
+            }
+            return done;
+        }
+
+        static int FillOneTurret(Pawn vehicle, object turret)
+        {
+            try
+            {
+                Type st = turret.GetType();
+
+                FieldInfo fShell = st.GetField("shellCount", Flags);
+                FieldInfo fDef = st.GetField("def", Flags);
+                if (fShell == null || fDef == null) return 0;
+
+                int cur = Convert.ToInt32(fShell.GetValue(turret));
+                object def = fDef.GetValue(turret);
+                if (def == null) return 0;
+
+                FieldInfo fCap = def.GetType().GetField("magazineCapacity", Flags);
+                if (fCap == null) return 0;
+                int cap = Convert.ToInt32(fCap.GetValue(def));
+                if (cap <= 0 || cur >= cap) return 0;
+
+                bool ok = false;
+
+                // 优先走它自己的接口：SetMagazineCount(int count)
+                MethodInfo mSet = st.GetMethod("SetMagazineCount", Flags, null, new Type[] { typeof(int) }, null);
+                if (mSet != null)
+                {
+                    try { mSet.Invoke(turret, new object[] { cap }); ok = true; }
+                    catch (Exception e) { Log.WarningOnce("[PannyTrainer] SetMagazineCount 失败: " + (e.InnerException ?? e).Message, 0x5A17D1); }
+                }
+
+                // 兜底：直接写 shellCount，并清掉装填计时
+                if (!ok)
+                {
+                    fShell.SetValue(turret, cap);
+                    ok = true;
+                }
+
+                FieldInfo fReload = st.GetField("reloadTicks", Flags);
+                if (fReload != null)
+                {
+                    try { fReload.SetValue(turret, 0); } catch { }
+                }
+
+                string key = vehicle.thingIDNumber + "|" + st.Name;
+                if (_vehicleLogged.Add(key))
+                {
+                    FieldInfo fLabel = def.GetType().GetField("label", Flags);
+                    string tname = fLabel != null ? (fLabel.GetValue(def) as string) : st.Name;
+                    Log.Message("[PannyTrainer] 载具补弹：检测到 " + vehicle.LabelShort + " 的 " + tname
+                                + "（容量 " + cap + " 发，补弹前 " + cur + " 发）");
+                }
+                return 1;
+            }
+            catch (Exception e)
+            {
+                Log.WarningOnce("[PannyTrainer] 载具炮塔补弹失败: " + (e.InnerException ?? e).Message, 0x5A17D2);
+                return 0;
+            }
         }
     }
 }
