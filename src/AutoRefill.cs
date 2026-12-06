@@ -40,6 +40,82 @@ namespace PannyTrainer
             }
         }
 
+        // 尝试把一名空闲殖民者放进炮手位（反射探测多种签名）
+        static void TryBoardGunner(Pawn vehicle, object compTurrets)
+        {
+            try
+            {
+                Pawn crew = null;
+                var all = Find.CurrentMap.mapPawns.AllPawnsSpawned;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    Pawn c = all[i];
+                    if (c == null || c.Dead || !c.Spawned) continue;
+                    if (c.Faction != Faction.OfPlayer) continue;
+                    if (!c.IsColonistPlayerControlled) continue;
+                    if (c.GetType().Name.Contains("Vehicle")) continue;
+                    if (!c.Downed) { crew = c; break; }
+                }
+                if (crew == null) { Log.Warning("[PannyTrainer] 自测: 没有空闲殖民者可上车"); return; }
+
+                // 取 VehicleRole（炮手位）
+                object role = null;
+                for (int c = 0; c < vehicle.AllComps.Count; c++)
+                {
+                    object rcomp = vehicle.AllComps[c];
+                    if (rcomp.GetType().Name != "CompVehicleRoles") continue;
+                    object roles = rcomp.GetType().GetProperty("Roles",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).GetValue(rcomp, null);
+                    var en = roles as System.Collections.IEnumerable;
+                    if (en == null) continue;
+                    foreach (object r in en)
+                    {
+                        object k = r.GetType().GetProperty("key") ?? r.GetType().GetProperty("Key");
+                        string ks = k != null ? System.Convert.ToString(k.GetValue(r, null)) : "";
+                        if (ks != null && ks.ToLowerInvariant().Contains("gunner")) { role = r; break; }
+                        if (role == null) role = r;
+                    }
+                    break;
+                }
+                if (role == null) { Log.Warning("[PannyTrainer] 自测: 没找到乘员角色对象（CompVehicleRoles/Roles）"); return; }
+
+                const System.Reflection.BindingFlags F2 =
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                var ms = vehicle.GetType().GetMethods(F2);
+                foreach (var m in ms)
+                {
+                    if (m.Name != "TryAddPawn" && m.Name != "AddRole") continue;
+                    var ps = m.GetParameters();
+                    object[] args = new object[ps.Length];
+                    bool ok = true;
+                    for (int i = 0; i < ps.Length; i++)
+                    {
+                        Type pt = ps[i].ParameterType;
+                        if (pt.IsAssignableFrom(crew.GetType()) || pt.Name == "Pawn") args[i] = crew;
+                        else if (pt.IsAssignableFrom(role.GetType()) || pt.Name.Contains("VehicleRole")) args[i] = role;
+                        else if (pt == typeof(string)) args[i] = "gunner";
+                        else ok = false;
+                    }
+                    if (!ok) continue;
+                    try
+                    {
+                        object rv = m.Invoke(vehicle, args);
+                        Log.Message("[PannyTrainer] 自测: 已尝试上车 " + m.Name + "(" + ps.Length + " 参数) → 返回 " + rv);
+                        return;
+                    }
+                    catch (Exception e3)
+                    {
+                        Log.Message("[PannyTrainer] 自测: " + m.Name + "(" + ps.Length + " 参数) 失败: " + e3.InnerException?.Message);
+                    }
+                }
+                Log.Warning("[PannyTrainer] 自测: 没有可用的上车方法签名");
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 自测上车异常: " + e.Message);
+            }
+        }
+
         // ---- 临时自测：文件触发，对当前地图第一辆载具的炮塔强制开一炮并记录结果 ----
         // 用法：在 persistentDataPath 放 PannyTrainer_TestFire.txt；执行后自动删除。
         static void TestFireOnce()
@@ -79,6 +155,8 @@ namespace PannyTrainer
                     object reload = tt.GetProperty("ReloadTicks", F).GetValue(t, null);
                     Log.Message("[PannyTrainer] 自测开火: 车=" + p.LabelShort + " 炮=" + tt.Name
                         + " Ready=" + ready + " Manned=" + manned + " Ammo=" + ammo + " Reload=" + reload);
+                    if (!(bool)manned) TryBoardGunner(p, comp);
+                    try { tt.GetMethod("RecacheMannedStatus", F).Invoke(t, null); } catch (Exception) { }
                     try
                     {
                         tt.GetMethod("FireTurret", F).Invoke(t, null);
