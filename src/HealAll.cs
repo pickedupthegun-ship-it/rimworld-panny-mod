@@ -24,6 +24,8 @@ namespace PannyTrainer
             TempGuard.PatchHkj();
             // RimTalk 自定义接口地址拼接修正（修千问等服务商的 404/400）
             RimTalkFix.Patch();
+            // VVE × CE：把载具炮塔的 CE 发射通道打开（本整合包 CE 兼容层加载失败的兜底）
+            VveCeFix.Apply();
         }
         private static void AddComponent(Game __instance)
         {
@@ -298,3 +300,61 @@ namespace PannyTrainer
         }
     }
 }
+
+    // VVE（Vehicles）× CE 兼容兜底
+    //
+    // 现象：载具炮塔会瞄准、有瞄准线，但永远不发射，日志每发一条
+    //   InvalidCastException: Unable to cast 'CombatExtended.BulletCE' to 'Verse.Projectile'
+    //   at Vehicles.VehicleTurret.FireTurret()
+    // 根因：CE 的 ModPatches/VehicleFramework/Assemblies/VehiclesCompat.dll 是按 Vehicles 1.6 编译的，
+    //   本整合包换成了 1.7 版程序集，加载时报 "Could not load type 'VehiclePartDepth'" → 兼容层整体失效。
+    //   兼容层原本负责把 VehicleTurret.LaunchProjectileCE 置 true（并挂 CE 的发射/装填逻辑）；
+    //   它没加载 → 标志保持 false → VVE 走原版路径 GenSpawn + (Projectile) 强转 → 撞上 CE 的 BulletCE → 每发都炸。
+    // 处置：检测到 CE 时手动把该静态开关打开，让 VVE 走它自带的 FireTurretCE 分支。
+    //   若日后 CE 兼容层修好（能正常加载），此处置不会改变既有行为（本来就会是 true）。
+    public static class VveCeFix
+    {
+        public static void Apply()
+        {
+            try
+            {
+                Type ce = Type.GetType("CombatExtended.BulletCE, CombatExtended")
+                          ?? Type.GetType("CombatExtended.ProjectileCE, CombatExtended");
+                if (ce == null)
+                {
+                    Log.Message("[PannyTrainer] 未检测到 Combat Extended，跳过 VVE×CE 发射通道修正");
+                    return;
+                }
+
+                Type vt = AccessTools.TypeByName("Vehicles.VehicleTurret");
+                if (vt == null)
+                {
+                    Log.Message("[PannyTrainer] 未检测到 Vehicle Framework，跳过 VVE×CE 发射通道修正");
+                    return;
+                }
+
+                var f = vt.GetField("LaunchProjectileCE",
+                                    System.Reflection.BindingFlags.Static |
+                                    System.Reflection.BindingFlags.Public |
+                                    System.Reflection.BindingFlags.NonPublic);
+                if (f == null || f.FieldType != typeof(bool))
+                {
+                    Log.Warning("[PannyTrainer] 未找到 VehicleTurret.LaunchProjectileCE，跳过");
+                    return;
+                }
+
+                if ((bool)f.GetValue(null))
+                {
+                    Log.Message("[PannyTrainer] VVE×CE 发射通道本来就是开启状态（兼容层已生效）");
+                    return;
+                }
+
+                f.SetValue(null, true);
+                Log.Message("[PannyTrainer] 已强制开启 VVE×CE 发射通道（CE 兼容层加载失败的兜底）");
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyTrainer] 开启 VVE×CE 发射通道失败: " + e.Message);
+            }
+        }
+    }
