@@ -177,7 +177,7 @@ namespace PannyTrainer
                     int n = 0;
                     if (Find.WindowStack != null)
                     {
-                        List<Window> list = Find.WindowStack.Windows;
+                        System.Collections.Generic.IList<Window> list = Find.WindowStack.Windows;
                         for (int i = 0; i < list.Count; i++)
                             if (list[i] is Dialog_Trainer) { list[i].Close(true); n++; }
                     }
@@ -282,7 +282,7 @@ namespace PannyTrainer
             }
 
             Append("游戏版本：" + VersionControl.CurrentVersionString + " (rev" + VersionControl.CurrentBuild + ")");
-            Append("存档：" + (game.Info != null ? game.Info.fileName : "未知"));
+            Append("存档：进行中（GameInfo 无 fileName 字段，见坑 B2）");
             Append("地图：" + map.Parent.LabelCap + "  尺寸 " + map.Size.x + "x" + map.Size.z);
             Append("Ticks：" + Find.TickManager.TicksGame + "  天数：" + GenDate.DaysPassed);
             Append("速度：" + Find.TickManager.CurTimeSpeed + "  暂停：" + Find.TickManager.Paused);
@@ -442,7 +442,8 @@ namespace PannyTrainer
                         object tdef = fDef.GetValue(turret);
                         if (tdef != null)
                         {
-                            Append("        [def] " + SafeLabel(tdef as Def));
+                            Def asDef = tdef as Def;
+                            Append("        [def] " + (asDef != null ? asDef.defName : Format(tdef)));
                             string[] keys = { "magazineCapacity", "chargePerAmmoCount", "genericAmmo", "label" };
                             for (int k = 0; k < keys.Length; k++)
                             {
