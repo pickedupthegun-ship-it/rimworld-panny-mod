@@ -1,5 +1,6 @@
 using System;
 using Verse;
+using RimWorld;
 
 namespace PannyTrainer
 {
@@ -70,7 +71,8 @@ namespace PannyTrainer
                     if (en == null) continue;
                     foreach (object r in en)
                     {
-                        object k = r.GetType().GetProperty("key") ?? r.GetType().GetProperty("Key");
+                        System.Reflection.PropertyInfo k = r.GetType().GetProperty("key");
+                        if (k == null) k = r.GetType().GetProperty("Key");
                         string ks = k != null ? System.Convert.ToString(k.GetValue(r, null)) : "";
                         if (ks != null && ks.ToLowerInvariant().Contains("gunner")) { role = r; break; }
                         if (role == null) role = r;
