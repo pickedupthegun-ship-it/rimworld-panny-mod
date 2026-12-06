@@ -144,6 +144,11 @@ namespace PannyTrainer
                 _busy = true;
                 Write("开始读档：" + path + "  用 " + m.DeclaringType.Name + "." + m.Name + Environment.NewLine + "（本版读档类全部静态方法：" + sig + "）");
                 Log.Message("[Probe] 文件驱动读档：" + path + " → " + m.DeclaringType.Name + "." + m.Name);
+
+                // 关键：Game.LoadGame → Game.set_CurrentMap → Find.MapUI → (UIRoot_Play)Find.UIRoot。
+                // 主菜单还是 UIRoot_Entry，所以必须在调用读档【之前】就切到 UIRoot_Play（12-06 踩坑）。
+                EnsurePlayRoot();
+
                 Suppressing = true;
                 try { m.Invoke(null, new[] { arg }); }
                 finally { Suppressing = false; }
