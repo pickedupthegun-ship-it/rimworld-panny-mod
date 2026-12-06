@@ -98,8 +98,8 @@ namespace PannyTrainer
                 }
 
                 // 兜底降温用的两个公共接口（签名按参数类型名匹配，跨 corlib 更稳）
-                _tryGetTemp = PickStatic("TryGetTemperature", "Map", "IntVec3", "Single");
-                _addTempDelta = PickStatic("AddTemperatureDelta", "Map", "IntVec3", "Single");
+                _tryGetTemp = PickStatic("TryGetTemperature", 3, true);
+                _addTempDelta = PickStatic("AddTemperatureDelta", 3, false);
 
                 var h = new Harmony("panny.trainer.ao");
                 var prefix = new HarmonyMethod(typeof(AoTempFuse), nameof(ClampSourcesPrefix));
@@ -139,7 +139,9 @@ namespace PannyTrainer
             return null;
         }
 
-        static MethodInfo PickStatic(string name, params string[] paramNames)
+        // 参数签名按"类型名 + 参数个数"宽松匹配：
+        // out 参数在反射里的 Type.Name 会带 & 后缀（Single&），不能直接比字符串。
+        static MethodInfo PickStatic(string name, int count, bool thirdIsByRef)
         {
             Type t = FindType("AtmosphereInterface");
             if (t == null) return null;
@@ -149,11 +151,12 @@ namespace PannyTrainer
                 {
                     if (m.Name != name) continue;
                     var ps = m.GetParameters();
-                    if (ps.Length != paramNames.Length) continue;
-                    bool ok = true;
-                    for (int i = 0; i < ps.Length; i++)
-                        if (ps[i].ParameterType.Name != paramNames[i]) { ok = false; break; }
-                    if (ok) return m;
+                    if (ps.Length != count) continue;
+                    if (!ps[0].ParameterType.Name.StartsWith("Map")) continue;
+                    if (!ps[1].ParameterType.Name.StartsWith("IntVec3")) continue;
+                    bool byref = ps[2].ParameterType.IsByRef;
+                    if (byref != thirdIsByRef) continue;
+                    return m;
                 }
             }
             catch { }
