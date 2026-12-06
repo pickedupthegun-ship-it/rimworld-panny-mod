@@ -65,24 +65,68 @@ namespace PannyTrainer
                     Write("找不到 SavedGameLoaderNow");
                     return;
                 }
-                MethodInfo m = null;
+
+                // 先把该类型的全部静态方法签名写出来（本移植版方法签名与标准版不同，靠这个对齐）
+                var sig = new StringBuilder();
                 MethodInfo[] ms = t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
                 for (int i = 0; i < ms.Length; i++)
                 {
-                    if (ms[i].Name != "LoadGameFromSaveFile") continue;
-                    ParameterInfo[] ps = ms[i].GetParameters();
-                    if (ps.Length >= 1 && ps[0].ParameterType == typeof(string)) { m = ms[i]; break; }
+                    sig.Append(ms[i].Name).Append("(");
+                    ParameterInfo[] ps0 = ms[i].GetParameters();
+                    for (int k = 0; k < ps0.Length; k++)
+                    {
+                        if (k > 0) sig.Append(", ");
+                        sig.Append(ps0[k].ParameterType.Name);
+                    }
+                    sig.Append(")  ");
                 }
+
+                MethodInfo m = null;
+                object arg = null;
+
+                // ① 名字含 LoadGameFromSaveFile 且只有 1 个参数：按参数类型自动适配字符串/FileInfo/其它
+                for (int i = 0; i < ms.Length; i++)
+                {
+                    if (ms[i].Name.IndexOf("LoadGameFromSaveFile", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    ParameterInfo[] ps = ms[i].GetParameters();
+                    if (ps.Length != 1) continue;
+                    Type pt = ps[0].ParameterType;
+                    if (pt == typeof(string)) { m = ms[i]; arg = path; break; }
+                    if (pt == typeof(FileInfo)) { m = ms[i]; arg = new FileInfo(path); break; }
+                    try
+                    {
+                        ConstructorInfo ci = pt.GetConstructor(new[] { typeof(string) });
+                        if (ci != null) { m = ms[i]; arg = ci.Invoke(new object[] { path }); break; }
+                    }
+                    catch { }
+                }
+
+                // ② 退路：GameDataSaveLoader.LoadGame(string)
                 if (m == null)
                 {
-                    Write("SavedGameLoaderNow 没有 LoadGameFromSaveFile(string)");
+                    Type gd = AccessTools.TypeByName("Verse.GameDataSaveLoader");
+                    if (gd != null)
+                    {
+                        MethodInfo[] gm = gd.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                        for (int i = 0; i < gm.Length; i++)
+                        {
+                            if (gm[i].Name != "LoadGame") continue;
+                            ParameterInfo[] ps = gm[i].GetParameters();
+                            if (ps.Length == 1 && ps[0].ParameterType == typeof(string)) { m = gm[i]; arg = path; break; }
+                        }
+                    }
+                }
+
+                if (m == null)
+                {
+                    Write("找不到可用的读档方法。SavedGameLoaderNow 的静态方法：" + sig);
                     return;
                 }
 
                 _busy = true;
-                Write("开始读档：" + path);
-                Log.Message("[Probe] 文件驱动读档：" + path);
-                m.Invoke(null, new object[] { path });
+                Write("开始读档：" + path + "  用 " + m.DeclaringType.Name + "." + m.Name);
+                Log.Message("[Probe] 文件驱动读档：" + path + " → " + m.DeclaringType.Name + "." + m.Name);
+                m.Invoke(null, new[] { arg });
             }
             catch (Exception e)
             {
