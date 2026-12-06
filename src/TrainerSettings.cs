@@ -14,6 +14,8 @@ namespace PannyTrainer
         public static bool AutoRefillAmmo;
         // 温度熔断默认开启：没有旧配置时也能立刻生效
         public static bool TempGuard = true;
+        // 大气大修热源熔断（空调外机 27000℃ / 热压风失控）默认开启
+        public static bool AoTempGuard = true;
 
         static string FilePath =>
             Path.Combine(Application.persistentDataPath, "PannyTrainer_Settings.txt");
@@ -32,6 +34,7 @@ namespace PannyTrainer
                     if (key == "InfinitePower") InfinitePower = val == "1";
                     if (key == "AutoRefillAmmo") AutoRefillAmmo = val == "1";
                     if (key == "TempGuard") TempGuard = val == "1";
+                    if (key == "AoTempGuard") AoTempGuard = val == "1";
                 }
                 Log.Message("[PannyTrainer] 设置已读取：无限电力=" + (InfinitePower ? "开" : "关"));
             }
@@ -51,7 +54,8 @@ namespace PannyTrainer
                 {
                     "InfinitePower=" + (InfinitePower ? "1" : "0"),
                     "AutoRefillAmmo=" + (AutoRefillAmmo ? "1" : "0"),
-                    "TempGuard=" + (TempGuard ? "1" : "0")
+                    "TempGuard=" + (TempGuard ? "1" : "0"),
+                    "AoTempGuard=" + (AoTempGuard ? "1" : "0")
                 });
             }
             catch (Exception e)

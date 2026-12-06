@@ -26,6 +26,8 @@ namespace PannyTrainer
             RimTalkFix.Patch();
             // VVE × CE：把载具炮塔的 CE 发射通道打开（本整合包 CE 兼容层加载失败的兜底）
             VveCeFix.Apply();
+            // 大气大修：空调外机热源熔断（27000℃ 格子 + 热压风失控）
+            AoTempFuse.Apply();
         }
         private static void AddComponent(Game __instance)
         {
@@ -37,6 +39,8 @@ namespace PannyTrainer
                 __instance.components.Add(new AutoRefillComponent(__instance));
             if (!__instance.components.OfType<TempGuardComponent>().Any())
                 __instance.components.Add(new TempGuardComponent(__instance));
+            if (!__instance.components.OfType<AoTempFuseComponent>().Any())
+                __instance.components.Add(new AoTempFuseComponent(__instance));
             if (!__instance.components.OfType<ChatProbeComponent>().Any())
                 __instance.components.Add(new ChatProbeComponent(__instance));
         }
