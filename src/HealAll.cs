@@ -299,88 +299,75 @@ namespace PannyTrainer
             return colonists + prisoners + animals + others;
         }
     }
-}
 
     // VVE（Vehicles）× CE 兼容兜底
     //
-    // 现象：载具炮塔会瞄准、有瞄准线，但永远不发射，日志每发一条
+    // 现象：载具炮塔能瞄准、有瞄准线，但永远不发射；每发日志一条
     //   InvalidCastException: Unable to cast 'CombatExtended.BulletCE' to 'Verse.Projectile'
     //   at Vehicles.VehicleTurret.FireTurret()
-    // 根因：CE 的 ModPatches/VehicleFramework/Assemblies/VehiclesCompat.dll 是按 Vehicles 1.6 编译的，
-    //   本整合包换成了 1.7 版程序集，加载时报 "Could not load type 'VehiclePartDepth'" → 兼容层整体失效。
-    //   兼容层原本负责把 VehicleTurret.LaunchProjectileCE 置 true（并挂 CE 的发射/装填逻辑）；
-    //   它没加载 → 标志保持 false → VVE 走原版路径 GenSpawn + (Projectile) 强转 → 撞上 CE 的 BulletCE → 每发都炸。
-    // 处置：检测到 CE 时手动把该静态开关打开，让 VVE 走它自带的 FireTurretCE 分支。
-    //   若日后 CE 兼容层修好（能正常加载），此处置不会改变既有行为（本来就会是 true）。
+    // 根因：CE 的 ModPatches/VehicleFramework/Assemblies/VehiclesCompat.dll 按 Vehicles 1.6 编译
+    //   （引用顶层类型 VehiclePartDepth），本整合包是 Vehicles 1.7（该类型改成了嵌套类型）
+    //   → 兼容程序集整体加载失败 → VehicleTurret.LaunchProjectileCE 这个"发射委托"恒为 null
+    //   → FireTurret 走原版分支 GenSpawn + (Projectile) 强转 → 撞上 CE 的 BulletCE → 抛异常、移出队列。
+    // 处置：把 CE 自带的 CE_Utility.LaunchProjectileCE 反射绑到该委托（等价于兼容层 PostLoad 的那一行）。
     public static class VveCeFix
     {
+        const System.Reflection.BindingFlags SF =
+            System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.FlattenHierarchy;
+
         public static void Apply()
         {
             try
             {
-                Type ce = Type.GetType("CombatExtended.BulletCE, CombatExtended")
-                          ?? Type.GetType("CombatExtended.ProjectileCE, CombatExtended");
-                if (ce == null)
-                {
-                    Log.Message("[PannyTrainer] 未检测到 Combat Extended，跳过 VVE×CE 发射通道修正");
-                    return;
-                }
-
                 Type vt = AccessTools.TypeByName("Vehicles.VehicleTurret");
-                if (vt == null)
+                Type ceu = AccessTools.TypeByName("CombatExtended.CE_Utility");
+                if (vt == null || ceu == null)
                 {
-                    Log.Message("[PannyTrainer] 未检测到 Vehicle Framework，跳过 VVE×CE 发射通道修正");
+                    Log.Message("[PannyTrainer] 无 VVE 或 CE，跳过发射委托修正（vt=" + (vt != null) + ", ce=" + (ceu != null) + "）");
                     return;
                 }
-
-                const System.Reflection.BindingFlags SF =
-                    System.Reflection.BindingFlags.Static |
-                    System.Reflection.BindingFlags.Public |
-                    System.Reflection.BindingFlags.NonPublic |
-                    System.Reflection.BindingFlags.FlattenHierarchy;
 
                 System.Reflection.FieldInfo f = vt.GetField("LaunchProjectileCE", SF);
-                if (f == null)
-                {
-                    // 兜底：按名字模糊找（不同版本可能改名/加后缀）
-                    var all = vt.GetFields(SF);
-                    var hits = new System.Collections.Generic.List<string>();
-                    for (int i = 0; i < all.Length; i++)
-                    {
-                        hits.Add(all[i].Name + ":" + all[i].FieldType.Name);
-                        if (f == null && all[i].FieldType == typeof(bool) &&
-                            all[i].Name.ToLowerInvariant().Contains("launchprojectile"))
-                            f = all[i];
-                    }
-                    Log.Message("[PannyTrainer] VehicleTurret 静态字段: " + string.Join(", ", hits.ToArray()));
-                }
-
                 if (f == null)
                 {
                     Log.Warning("[PannyTrainer] 未找到 VehicleTurret.LaunchProjectileCE，跳过");
                     return;
                 }
-
-                // 注意：本移植版里反射拿到的 FieldType 与 mod 侧 typeof(bool) 可能不是同一个类型对象
-                // （不同 corlib），必须按类型名判断，不能直接比较 Type。
-                if (!f.IsStatic || f.FieldType.Name != "Boolean")
+                if (f.GetValue(null) != null)
                 {
-                    Log.Warning("[PannyTrainer] LaunchProjectileCE 类型异常: " + f.FieldType.FullName + " static=" + f.IsStatic);
+                    Log.Message("[PannyTrainer] VVE×CE 发射委托已由兼容层挂上，无需处理");
                     return;
                 }
 
-                if (Convert.ToBoolean(f.GetValue(null)))
+                var ms = ceu.GetMethods(SF);
+                int tried = 0;
+                for (int i = 0; i < ms.Length; i++)
                 {
-                    Log.Message("[PannyTrainer] VVE×CE 发射通道本来就是开启状态（兼容层已生效）");
-                    return;
+                    if (ms[i].Name != "LaunchProjectileCE") continue;
+                    tried++;
+                    try
+                    {
+                        Delegate d = Delegate.CreateDelegate(f.FieldType, ms[i], false);
+                        if (d == null) continue;
+                        f.SetValue(null, d);
+                        Log.Message("[PannyTrainer] 已挂上 VVE×CE 发射委托: CE_Utility.LaunchProjectileCE（"
+                                    + ms[i].GetParameters().Length + " 参数，第 " + tried + " 个候选）");
+                        return;
+                    }
+                    catch (Exception e1)
+                    {
+                        Log.Message("[PannyTrainer] 候选（" + ms[i].GetParameters().Length + " 参数）签名不匹配: " + e1.Message);
+                    }
                 }
-
-                f.SetValue(null, true);
-                Log.Message("[PannyTrainer] 已强制开启 VVE×CE 发射通道（CE 兼容层加载失败的兜底）");
+                Log.Warning("[PannyTrainer] 没有签名匹配的 CE_Utility.LaunchProjectileCE（共试 " + tried + " 个）");
             }
             catch (Exception e)
             {
-                Log.Warning("[PannyTrainer] 开启 VVE×CE 发射通道失败: " + e.Message);
+                Log.Warning("[PannyTrainer] 挂载 VVE×CE 发射委托失败: " + e.Message);
             }
         }
     }
+}
