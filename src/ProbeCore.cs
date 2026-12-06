@@ -59,6 +59,12 @@ namespace PannyTrainer
                     return;
                 }
 
+                // 实测：本版 LoadGameFromSaveFileNow 自己会在末尾补 ".rws"，
+                // 所以传进去的路径必须去掉扩展名，否则会去找 xxx.rws.rws（12-06 踩坑）。
+                string passPath = path;
+                if (passPath.EndsWith(".rws", StringComparison.OrdinalIgnoreCase))
+                    passPath = passPath.Substring(0, passPath.Length - 4);
+
                 Type t = AccessTools.TypeByName("Verse.SavedGameLoaderNow");
                 if (t == null)
                 {
@@ -91,12 +97,12 @@ namespace PannyTrainer
                     ParameterInfo[] ps = ms[i].GetParameters();
                     if (ps.Length != 1) continue;
                     Type pt = ps[0].ParameterType;
-                    if (pt == typeof(string)) { m = ms[i]; arg = path; break; }
-                    if (pt == typeof(FileInfo)) { m = ms[i]; arg = new FileInfo(path); break; }
+                    if (pt == typeof(string)) { m = ms[i]; arg = passPath; break; }
+                    if (pt == typeof(FileInfo)) { m = ms[i]; arg = new FileInfo(passPath); break; }
                     try
                     {
                         ConstructorInfo ci = pt.GetConstructor(new[] { typeof(string) });
-                        if (ci != null) { m = ms[i]; arg = ci.Invoke(new object[] { path }); break; }
+                        if (ci != null) { m = ms[i]; arg = ci.Invoke(new object[] { passPath }); break; }
                     }
                     catch { }
                 }
@@ -112,7 +118,7 @@ namespace PannyTrainer
                         {
                             if (gm[i].Name != "LoadGame") continue;
                             ParameterInfo[] ps = gm[i].GetParameters();
-                            if (ps.Length == 1 && ps[0].ParameterType == typeof(string)) { m = gm[i]; arg = path; break; }
+                            if (ps.Length == 1 && ps[0].ParameterType == typeof(string)) { m = gm[i]; arg = passPath; break; }
                         }
                     }
                 }
