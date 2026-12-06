@@ -123,6 +123,8 @@ namespace PannyTrainer
             string path = System.IO.Path.Combine(UnityEngine.Application.persistentDataPath, "PannyTrainer_TestFire.txt");
             if (!System.IO.File.Exists(path)) return;
 
+            string mode = "fire";
+            try { mode = (System.IO.File.ReadAllText(path) ?? "").Trim().ToLowerInvariant(); } catch (Exception) { }
             try { System.IO.File.Delete(path); } catch (Exception) { }
 
             const System.Reflection.BindingFlags F =
@@ -154,7 +156,12 @@ namespace PannyTrainer
                     object reload = tt.GetProperty("ReloadTicks", F).GetValue(t, null);
                     Log.Message("[PannyTrainer] 自测开火: 车=" + p.LabelShort + " 炮=" + tt.Name
                         + " Ready=" + ready + " Manned=" + manned + " Ammo=" + ammo + " Reload=" + reload);
-                    if (!(bool)manned) TryBoardGunner(p, comp);
+                    if (mode.Contains("board"))
+                    {
+                        if (!(bool)manned) TryBoardGunner(p, comp);
+                        return;
+                    }
+                    if (!(bool)manned) { Log.Warning("[PannyTrainer] 自测: 当前仍无人操作，先 board 再 fire"); return; }
                     try { tt.GetMethod("RecacheMannedStatus", F).Invoke(t, null); } catch (Exception) { }
                     try
                     {
