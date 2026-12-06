@@ -333,10 +333,28 @@ namespace PannyTrainer
                     return;
                 }
 
-                var f = vt.GetField("LaunchProjectileCE",
-                                    System.Reflection.BindingFlags.Static |
-                                    System.Reflection.BindingFlags.Public |
-                                    System.Reflection.BindingFlags.NonPublic);
+                const System.Reflection.BindingFlags SF =
+                    System.Reflection.BindingFlags.Static |
+                    System.Reflection.BindingFlags.Public |
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.FlattenHierarchy;
+
+                System.Reflection.FieldInfo f = vt.GetField("LaunchProjectileCE", SF);
+                if (f == null)
+                {
+                    // 兜底：按名字模糊找（不同版本可能改名/加后缀）
+                    var all = vt.GetFields(SF);
+                    var hits = new System.Collections.Generic.List<string>();
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        hits.Add(all[i].Name + ":" + all[i].FieldType.Name);
+                        if (f == null && all[i].FieldType == typeof(bool) &&
+                            all[i].Name.ToLowerInvariant().Contains("launchprojectile"))
+                            f = all[i];
+                    }
+                    Log.Message("[PannyTrainer] VehicleTurret 静态字段: " + string.Join(", ", hits.ToArray()));
+                }
+
                 if (f == null || f.FieldType != typeof(bool))
                 {
                     Log.Warning("[PannyTrainer] 未找到 VehicleTurret.LaunchProjectileCE，跳过");
