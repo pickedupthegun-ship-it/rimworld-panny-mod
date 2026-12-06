@@ -355,13 +355,21 @@ namespace PannyTrainer
                     Log.Message("[PannyTrainer] VehicleTurret 静态字段: " + string.Join(", ", hits.ToArray()));
                 }
 
-                if (f == null || f.FieldType != typeof(bool))
+                if (f == null)
                 {
                     Log.Warning("[PannyTrainer] 未找到 VehicleTurret.LaunchProjectileCE，跳过");
                     return;
                 }
 
-                if ((bool)f.GetValue(null))
+                // 注意：本移植版里反射拿到的 FieldType 与 mod 侧 typeof(bool) 可能不是同一个类型对象
+                // （不同 corlib），必须按类型名判断，不能直接比较 Type。
+                if (!f.IsStatic || f.FieldType.Name != "Boolean")
+                {
+                    Log.Warning("[PannyTrainer] LaunchProjectileCE 类型异常: " + f.FieldType.FullName + " static=" + f.IsStatic);
+                    return;
+                }
+
+                if (Convert.ToBoolean(f.GetValue(null)))
                 {
                     Log.Message("[PannyTrainer] VVE×CE 发射通道本来就是开启状态（兼容层已生效）");
                     return;
