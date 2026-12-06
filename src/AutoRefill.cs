@@ -55,6 +55,7 @@ namespace PannyTrainer
                     if (c.Faction != Faction.OfPlayer) continue;
                     if (!c.IsColonistPlayerControlled) continue;
                     if (c.GetType().Name.Contains("Vehicle")) continue;
+                    if (c.ParentHolder is Pawn && c.ParentHolder.GetType().Name.Contains("Vehicle")) continue;
                     if (!c.Downed) { crew = c; break; }
                 }
                 if (crew == null) { Log.Warning("[PannyTrainer] 自测: 没有空闲殖民者可上车"); return; }
@@ -158,7 +159,7 @@ namespace PannyTrainer
                         + " Ready=" + ready + " Manned=" + manned + " Ammo=" + ammo + " Reload=" + reload);
                     if (mode.Contains("board"))
                     {
-                        if (!(bool)manned) TryBoardGunner(p, comp);
+                        if (!(bool)manned) { TryBoardGunner(p, comp); TryBoardGunner(p, comp); }
                         return;
                     }
                     if (!(bool)manned) { Log.Warning("[PannyTrainer] 自测: 当前仍无人操作，先 board 再 fire"); return; }
