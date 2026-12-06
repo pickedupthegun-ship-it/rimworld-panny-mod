@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -18,30 +17,6 @@ namespace PannyTrainer
             var h = new Harmony("panny.trainer");
             h.Patch(AccessTools.Method(typeof(Game), "FinalizeInit"),
                 postfix: new HarmonyMethod(typeof(HealBoot), nameof(AddComponent)));
-            // 主菜单阶段也能干活：文件驱动读档（GameComponent 在菜单不 tick，见 ProbeCore.cs）
-            try
-            {
-                MethodInfo mEntry = AccessTools.Method(typeof(Root_Entry), "Update");
-                if (mEntry != null)
-                    h.Patch(mEntry, postfix: new HarmonyMethod(typeof(ProbeMenu), nameof(ProbeMenu.OnEntryUpdate)));
-                else
-                    Log.Warning("[PannyTrainer] Root_Entry.Update 未找到，文件驱动读档不可用");
-
-                // 读档时吞掉 Messages（菜单期 UIRoot_Entry 会被 Messages 内部强转成 UIRoot_Play 而崩）
-                int msgPatched = 0;
-                MethodInfo[] msgMethods = typeof(Messages).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                for (int i = 0; i < msgMethods.Length; i++)
-                {
-                    if (msgMethods[i].Name != "Message") continue;
-                    h.Patch(msgMethods[i], prefix: new HarmonyMethod(typeof(ProbeMenu), nameof(ProbeMenu.MessagePrefix)));
-                    msgPatched++;
-                }
-                Log.Message("[PannyTrainer] Messages 静音钩子已挂 " + msgPatched + " 个");
-            }
-            catch (Exception e)
-            {
-                Log.Warning("[PannyTrainer] 注册菜单探针失败（不影响其它功能）: " + e.Message);
-            }
             // 项目约定：补丁一律手动注册，不使用 [HarmonyPatch] 特性 + PatchAll。
             // 原因见交接包 §6 B2：两种方式混用必然重复注册；且 PatchAll 一处失败会连累后续全部静默失效。
             Log.Message("[PannyTrainer] 主窗口补丁注册完成。");
@@ -62,9 +37,6 @@ namespace PannyTrainer
                 __instance.components.Add(new TempGuardComponent(__instance));
             if (!__instance.components.OfType<ChatProbeComponent>().Any())
                 __instance.components.Add(new ChatProbeComponent(__instance));
-            // 文件驱动总控探针（命令 + 状态快照），见 ProbeCore.cs
-            if (!__instance.components.OfType<ProbeComponent>().Any())
-                __instance.components.Add(new ProbeComponent(__instance));
         }
     }
 
