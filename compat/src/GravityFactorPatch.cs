@@ -10,7 +10,7 @@ namespace CombatExtended.Compatibility.VehiclesCompat;
 /// Transpiler to inject the projectile-appropriate gravity factor when calculating the shot angle for vehicle turrets.
 /// This should be replaced by passing the entire projectile ThingDef to the shot angle callback instead.
 /// </summary>
-[HarmonyPatch(typeof(VehicleTurret), nameof(VehicleTurret.FireTurretCE))]
+[HarmonyPatch(typeof(VehicleTurret), "FireTurretCE"  // VF 1.7 里该方法是 internal，nameof 不可用)]
 public class GravityFactorPatch
 {
     public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
