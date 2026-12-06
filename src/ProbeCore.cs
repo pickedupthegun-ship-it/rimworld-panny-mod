@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using HarmonyLib;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -11,6 +12,93 @@ using Verse.AI;
 
 namespace PannyTrainer
 {
+    // 菜单期探针：GameComponent 只有进了存档才会 tick，主菜单阶段没人轮询文件。
+    // 所以单独挂一个 Root_Entry.Update 的 Postfix，专门负责「在主菜单里用文件读档」，
+    // 这样整条链路（读档 → 命令 → 快照）都不需要鼠标。
+    public static class ProbeMenu
+    {
+        static int _frames;
+        static bool _busy;
+
+        static string BaseDir => Application.persistentDataPath;
+        static string LoadPath => Path.Combine(BaseDir, "PannyTrainer_Load.txt");
+        static string ResultPath => Path.Combine(BaseDir, "PannyTrainer_LoadResult.txt");
+
+        public static void OnEntryUpdate()
+        {
+            try
+            {
+                if (_busy) return;
+                if (++_frames % 30 != 0) return;
+
+                string req = LoadPath;
+                if (!File.Exists(req)) return;
+
+                string want;
+                try { want = (File.ReadAllText(req) ?? "").Trim(); }
+                catch { return; }
+
+                File.Delete(req);
+
+                if (want.Length == 0)
+                {
+                    Write("请求文件是空的，未执行");
+                    return;
+                }
+
+                string path = want;
+                if (!path.EndsWith(".rws", StringComparison.OrdinalIgnoreCase))
+                    path = path + ".rws";
+                if (!Path.IsPathRooted(path))
+                    path = Path.Combine(GenFilePaths.SaveDataFolderPath, "Saves", path);
+
+                if (!File.Exists(path))
+                {
+                    Write("找不到存档：" + path);
+                    Log.Warning("[Probe] 读档请求失败，找不到：" + path);
+                    return;
+                }
+
+                Type t = AccessTools.TypeByName("Verse.SavedGameLoaderNow");
+                if (t == null)
+                {
+                    Write("找不到 SavedGameLoaderNow");
+                    return;
+                }
+                MethodInfo m = null;
+                MethodInfo[] ms = t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                for (int i = 0; i < ms.Length; i++)
+                {
+                    if (ms[i].Name != "LoadGameFromSaveFile") continue;
+                    ParameterInfo[] ps = ms[i].GetParameters();
+                    if (ps.Length >= 1 && ps[0].ParameterType == typeof(string)) { m = ms[i]; break; }
+                }
+                if (m == null)
+                {
+                    Write("SavedGameLoaderNow 没有 LoadGameFromSaveFile(string)");
+                    return;
+                }
+
+                _busy = true;
+                Write("开始读档：" + path);
+                Log.Message("[Probe] 文件驱动读档：" + path);
+                m.Invoke(null, new object[] { path });
+            }
+            catch (Exception e)
+            {
+                _busy = false;
+                Write("读档异常：" + (e.InnerException ?? e).Message);
+                Log.Warning("[Probe] 文件驱动读档异常：" + e);
+            }
+        }
+
+        static void Write(string s)
+        {
+            try { File.WriteAllText(ResultPath, s, new UTF8Encoding(false)); }
+            catch { }
+        }
+    }
+
     // 文件驱动总控探针（2026-12-06 新增）
     //
     // 目的：把"只能靠鼠标点界面"变成"读写两个文本文件就能全权掌控游戏"。
