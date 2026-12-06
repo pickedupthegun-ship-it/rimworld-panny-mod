@@ -47,6 +47,7 @@ namespace PannyTrainer
 
         static int _clampedTotal, _cooledTotal;
         static bool _failedOnce;
+        static bool _scannedOnce;
         static string _firstDetail;
         static int _reportAt = -1;
 
@@ -237,6 +238,7 @@ namespace PannyTrainer
                     if (comp == null) continue;
 
                     int width = EngineWidth(comp);
+                    if (width <= 0) width = map.Size.x;
                     if (width <= 0) continue;
 
                     object lk = _fLock != null ? _fLock.GetValue(comp) : null;
@@ -250,6 +252,10 @@ namespace PannyTrainer
                     var e = values as IEnumerable;
                     if (e == null) continue;
 
+                    float hi = float.MinValue, lo = float.MaxValue;
+                    int scanned = 0, foundHot = 0;
+                    int widthUsed = width;
+
                     foreach (object src in e)
                     {
                         if (src == null) continue;
@@ -261,14 +267,37 @@ namespace PannyTrainer
                         object[] args = { map, cell, 0f };
                         if (!(bool)_tryGetTemp.Invoke(null, args)) continue;
                         float t = (float)args[2];
+                        scanned++;
+                        if (t > hi) hi = t;
+                        if (t < lo) lo = t;
                         if (!(t > HotLimit) && !(t < ColdLimit)) continue;
-
                         float target = t > HotLimit ? HotTarget : ColdTarget;
+                        if (foundHot == 0)
+                        {
+                            string lbl = "?";
+                            try
+                            {
+                                object o = _fOwner != null ? _fOwner.GetValue(src) : null;
+                                if (o is Thing th) lbl = th.LabelShort + "(" + th.def.defName + ")@" + th.Position;
+                            }
+                            catch { }
+                            Log.Message("[PannyTrainer] 热源格子降温：首个 " + lbl + " " + cell + " 温度 "
+                                        + t.ToString("F1") + "℃ → " + target + "℃");
+                        }
+                        foundHot++;
+
                         float d = target - t;
                         if (d > MaxStepPerPass) d = MaxStepPerPass;
                         if (d < -MaxStepPerPass) d = -MaxStepPerPass;
                         _addTempDelta.Invoke(null, new object[] { map, cell, d });
                         cooled++;
+                    }
+                    if (!_scannedOnce && scanned > 0)
+                    {
+                        _scannedOnce = true;
+                        Log.Message("[PannyTrainer] 大气大修温度体检（首次）：宽度 " + widthUsed + "，扫描 " + scanned
+                                    + " 个热源格，最高 " + hi.ToString("F1") + "℃，最低 " + lo.ToString("F1")
+                                    + "℃，超限 " + foundHot + " 格");
                     }
                     }
                     finally
