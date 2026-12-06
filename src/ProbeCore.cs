@@ -179,16 +179,25 @@ namespace PannyTrainer
         {
             try
             {
-                if (Current.ProgramState == ProgramState.Playing) return;
+                if (Current.ProgramState == ProgramState.Playing && Find.UIRoot != null
+                    && Find.UIRoot.GetType().Name == "UIRoot_Play") return;
+
                 Type up = AccessTools.TypeByName("RimWorld.UIRoot_Play");
-                if (up == null) return;
+                if (up == null) { Log.Warning("[Probe] 找不到 UIRoot_Play 类型"); return; }
                 object root = Activator.CreateInstance(up);
                 MethodInfo init = up.GetMethod("Init", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
                 if (init != null) init.Invoke(root, null);
+
+                // Find.UIRoot 在不同移植版里可能是字段也可能是属性，两种都写一遍
+                FieldInfo f = AccessTools.Field(typeof(Find), "UIRoot");
+                if (f != null) f.SetValue(null, root);
                 PropertyInfo p = AccessTools.Property(typeof(Find), "UIRoot");
                 if (p != null && p.CanWrite) p.SetValue(null, root);
+
                 Current.ProgramState = ProgramState.Playing;
-                Log.Message("[Probe] 已切到 UIRoot_Play（程序状态 " + Current.ProgramState + "）");
+                Log.Message("[Probe] 已切到 UIRoot_Play，Find.UIRoot 现在 = "
+                            + (Find.UIRoot == null ? "null" : Find.UIRoot.GetType().Name)
+                            + "，程序状态 " + Current.ProgramState);
             }
             catch (Exception e)
             {
