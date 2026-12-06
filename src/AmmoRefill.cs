@@ -310,7 +310,7 @@ namespace PannyTrainer
             if (map == null || map.mapPawns == null) return 0;
 
             int done = 0;
-            List<Pawn> all = map.mapPawns.AllPawnsSpawned;
+            System.Collections.Generic.IReadOnlyList<Pawn> all = map.mapPawns.AllPawnsSpawned;
             for (int i = 0; i < all.Count; i++)
             {
                 Pawn p = all[i];
