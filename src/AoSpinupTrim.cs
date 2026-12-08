@@ -109,16 +109,18 @@ namespace PannyTrainer
             var list = new List<CodeInstruction>(instructions);
             bool done = false;
 
-            for (int i = 0; i + 2 < list.Count; i++)
+            for (int i = 0; i + 1 < list.Count; i++)
             {
                 var a = list[i];
                 var b = list[i + 1];
-                var c = list[i + 2];
 
+                // 实测 IL（PannyTrainer_Diag.txt，2026-12-09）：
+                //   20 C4 09 00 00   ldc.i4 2500
+                //   1B               ldc.i4.5        ← 改这里
+                //   7E 4A 12 00 04   ldsfld ...      （后面不是 mul，2500 与 5 是构造函数两个独立实参）
                 bool ticksPerHour = a.opcode == OpCodes.Ldc_I4 && a.operand is int && (int)a.operand == 2500;
                 bool hours = b.opcode == OpCodes.Ldc_I4_5;
-                bool mul = c.opcode == OpCodes.Mul;
-                if (!ticksPerHour || !hours || !mul) continue;
+                if (!ticksPerHour || !hours) continue;
 
                 var repl = new CodeInstruction(OpCodes.Ldc_I4_1);
                 repl.labels.AddRange(b.labels);
