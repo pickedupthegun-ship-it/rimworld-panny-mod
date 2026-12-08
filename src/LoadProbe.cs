@@ -11,19 +11,19 @@ using Verse;
 
 namespace PannyTrainer
 {
-    // 加载计时探针 v2（2026-12-08 性能专项，测完整体移除本文件）。
-    // v1 教训：静态构造注册太晚（CreateModClasses 阶段，XML/资产解析早已完成）。
-    // v2 改 ModuleInitializer：本 DLL 被 ModAssemblyHandler 加载的瞬间即注册。
-    // 自观测：每一步（含异常）直接写 Logs\PannyProbe_trace.txt（不依赖游戏日志），
-    // 报告：Logs\PannyTrainer_LoadReport.txt。测完移除。
+    // 加载计时探针 v3（2026-12-08 性能专项，测完整体移除本文件）。
+    // v2 教训：SpecialFolder.LocalApplicationData 指 AppData\Local，而游戏数据在
+    //   AppData\LocalLow；目录不存在且 AppendAllText 不建目录 → trace/report 没落盘。
+    // v3：路径改 LocalLow 并自建目录；注册 SetCurrentEventText 记加载标签时间线；
+    //   任意被 hook 方法结束都节流（≥2s）重写报告，中途被杀也有部分数据。
+    // 注册走 ModuleInitializer（DLL 被加载瞬间），覆盖其后全部启动阶段。
     public static class LoadProbeInit
     {
         [ModuleInitializer]
         internal static void Init()
         {
-            LoadProbe.Trace("ModuleInitializer entered");
             try { LoadProbe.Register(); }
-            catch (Exception e) { LoadProbe.Trace("Init failed: " + e); }
+            catch { }
         }
     }
 
@@ -39,45 +39,36 @@ namespace PannyTrainer
         }
 
         static readonly Dictionary<string, Stat> Stats = new Dictionary<string, Stat>();
+        static readonly List<string> PhaseLog = new List<string>();
         static readonly object Lock = new object();
         static readonly double Freq = Stopwatch.Frequency;
         static DateTime ProcStart;
         static bool Ready;
-        static string LogDir;
+        static double LastDump = -999;
 
         static LoadProbe()
         {
             try { Register(); }
-            catch (Exception e) { Trace("cctor failed: " + e.Message); }
-        }
-
-        // 无条件写 trace（模块初始化早期 File/DateTime 都可用）
-        public static void Trace(string msg)
-        {
-            try
-            {
-                string line = DateTime.Now.ToString("HH:mm:ss.fff") + "  " + msg;
-                File.AppendAllText(TracePath(), line + Environment.NewLine);
-            }
             catch { }
         }
 
-        static string TracePath()
-        {
-            if (LogDir == null)
-            {
-                LogDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Ludeon Studios", "RimWorld by Ludeon Studios", "Logs");
-            }
-            return Path.Combine(LogDir, "PannyProbe_trace.txt");
-        }
-
-        static string ReportPath()
+        static string BaseDir()
         {
             return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Ludeon Studios", "RimWorld by Ludeon Studios", "PannyTrainer_LoadReport.txt");
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "AppData", "LocalLow", "Ludeon Studios", "RimWorld by Ludeon Studios");
+        }
+
+        static void Trace(string msg)
+        {
+            try
+            {
+                string dir = Path.Combine(BaseDir(), "Logs");
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, "PannyProbe_trace.txt"),
+                    DateTime.Now.ToString("HH:mm:ss.fff") + "  " + msg + Environment.NewLine);
+            }
+            catch { }
         }
 
         static double Now() { return Stopwatch.GetTimestamp() / Freq; }
@@ -112,27 +103,49 @@ namespace PannyTrainer
                 Hook(h, typeof(Game), "InitNewGame");
                 Hook(h, typeof(Game), "FinalizeInit");
                 Hook(h, typeof(UIRoot), "Init");
+                Hook(h, typeof(LongEventHandler), "SetCurrentEventText");
+                // 该方法的额外前缀：抓加载事件标签（PhaseLog 时间线）
+                try
+                {
+                    var scet = AccessTools.Method(typeof(LongEventHandler), "SetCurrentEventText");
+                    if (scet != null)
+                        h.Patch(scet, prefix: new HarmonyMethod(typeof(LoadProbe), nameof(PreText)));
+                }
+                catch (Exception e) { Trace("PreText patch fail: " + e.Message); }
 
                 Ready = true;
-                Trace("Register ok, patches applied");
+                Trace("Register ok @+" + SinceProcess().ToString("F1"));
             }
-            Log.Message("[PannyProbe] v2 已注册。");
+            Log.Message("[PannyProbe] v3 已注册。");
         }
 
+        // 同名多重载全挂（QueueLongEvent 3 个、SetCurrentEventText 1 个）
         static void Hook(Harmony h, Type owner, string method)
         {
-            var m = AccessTools.Method(owner, method);
-            if (m == null) { Trace("method not found: " + owner.Name + "." + method); return; }
+            MethodInfo[] ms;
             try
             {
-                h.Patch(m,
-                    prefix: new HarmonyMethod(typeof(LoadProbe), nameof(Pre)),
-                    postfix: new HarmonyMethod(typeof(LoadProbe), nameof(Post)));
+                ms = owner.GetMethods(BindingFlags.Public | BindingFlags.NonPublic
+                        | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly);
             }
-            catch (Exception e)
+            catch { return; }
+            int n = 0;
+            foreach (var m in ms)
             {
-                Trace("patch fail " + owner.Name + "." + method + ": " + e.Message);
+                if (m.Name != method) continue;
+                try
+                {
+                    h.Patch(m,
+                        prefix: new HarmonyMethod(typeof(LoadProbe), nameof(Pre)),
+                        postfix: new HarmonyMethod(typeof(LoadProbe), nameof(Post)));
+                    n++;
+                }
+                catch (Exception e)
+                {
+                    Trace("patch fail " + owner.Name + "." + method + ": " + e.Message);
+                }
             }
+            if (n == 0) Trace("no overload found: " + owner.Name + "." + method);
         }
 
         static string KeyOf(MethodBase m, object instance)
@@ -148,8 +161,24 @@ namespace PannyTrainer
             return k;
         }
 
-        // 嵌套计时：每个执行线程维护自己的 key→t0 栈（ParseAndProcessXML 是并发的）
         [ThreadStatic] static Dictionary<string, Stack<double>> Stacks;
+
+        // newText：仅 SetCurrentEventText 的专用第二前缀（其余 hook 用 Pre/Post）
+        static void PreText(string newText)
+        {
+            if (!Ready) return;
+            try
+            {
+                if (string.IsNullOrEmpty(newText)) return;
+                lock (Lock)
+                {
+                    PhaseLog.Add("+" + SinceProcess().ToString("F1") + "s  " + newText);
+                    if (PhaseLog.Count > 500) PhaseLog.RemoveAt(0);
+                }
+                TryDump("phase");
+            }
+            catch { }
+        }
 
         static void Pre(MethodBase __originalMethod, object __instance)
         {
@@ -177,8 +206,6 @@ namespace PannyTrainer
             {
                 double dur;
                 string k;
-                bool flush = false;
-                string flushName = null;
                 if (Stacks == null) Stacks = new Dictionary<string, Stack<double>>();
                 k = KeyOf(__originalMethod, __instance);
                 Stack<double> st0;
@@ -191,16 +218,18 @@ namespace PannyTrainer
                     st.Count++;
                     st.TotalMs += dur;
                     if (dur > st.MaxMs) st.MaxMs = dur;
-                    string mn = __originalMethod.Name;
-                    if (mn == "FinalizeInit" || mn == "Init" || mn == "LoadAllActiveMods" || mn == "LoadGame")
-                    {
-                        flush = true;
-                        flushName = mn;
-                    }
                 }
-                if (flush) Dump(flushName);
+                TryDump(k);
             }
             catch { }
+        }
+
+        static void TryDump(string reason)
+        {
+            double el = SinceProcess();
+            if (el - LastDump < 2.0) return;
+            LastDump = el;
+            Dump(reason);
         }
 
         static Stat GetLocked(string key)
@@ -220,7 +249,7 @@ namespace PannyTrainer
             try
             {
                 var sb = new StringBuilder();
-                sb.AppendLine("PannyTrainer 加载计时报告 v2  " + DateTime.Now.ToString("s"));
+                sb.AppendLine("PannyTrainer 加载计时报告 v3  " + DateTime.Now.ToString("s"));
                 sb.AppendLine("触发: " + reason
                     + "   进程已运行 " + SinceProcess().ToString("F1", CultureInfo.InvariantCulture) + " s");
                 List<string> keys;
@@ -236,8 +265,13 @@ namespace PannyTrainer
                         + " | max=" + st.MaxMs.ToString("F1", CultureInfo.InvariantCulture) + "ms"
                         + " | first@" + st.FirstAtS.ToString("F1", CultureInfo.InvariantCulture) + "s");
                 }
-                File.WriteAllText(ReportPath(), sb.ToString(), Encoding.UTF8);
-                Trace("Dump: " + reason);
+                lock (Lock)
+                {
+                    sb.AppendLine("-- phase log (" + PhaseLog.Count + ") --");
+                    foreach (var p in PhaseLog) sb.AppendLine(p);
+                }
+                File.WriteAllText(Path.Combine(BaseDir(), "PannyTrainer_LoadReport.txt"),
+                    sb.ToString(), Encoding.UTF8);
             }
             catch (Exception e)
             {
