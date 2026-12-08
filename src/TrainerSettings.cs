@@ -17,9 +17,9 @@ namespace PannyTrainer
         // 大气大修热源熔断（空调外机 27000℃ / 热压风失控）默认开启
         public static bool AoTempGuard = true;
         // 跳过 RimUnity 进图前渲染管线预热（实测 25.7s，代价是着色器改为按需编译）
-        public static bool SkipRimUnityWarmup = true;
+        public static bool SkipRimUnityWarmup = false;
         // 缩短大气大修进图 spin-up 时长（5 小时 → 1 小时，实测 model hours 段 6.1s）
-        public static bool AoTrimSpinup = true;
+        public static bool AoTrimSpinup = false;
 
         static string FilePath =>
             Path.Combine(Application.persistentDataPath, "PannyTrainer_Settings.txt");
