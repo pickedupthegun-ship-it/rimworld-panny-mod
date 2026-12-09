@@ -210,6 +210,25 @@ namespace PannyTrainer
             if (Widgets.ButtonText(new Rect(inRect.x + 348f, y, 80f, 24f), "刷新"))
                 _cacheTick = -99999;
 
+            if (Widgets.ButtonText(new Rect(inRect.x + 560f, y, 110f, 24f), "技能全满(20)"))
+            {
+                int pawns = 0, skills = 0;
+                if (Find.CurrentMap != null)
+                {
+                    foreach (Pawn px in Find.CurrentMap.mapPawns.FreeColonistsSpawned)
+                    {
+                        if (px == null || px.skills == null) continue;
+                        int n = MaxAllSkills(px);
+                        if (n > 0) { pawns++; skills += n; }
+                    }
+                }
+                Messages.Message(skills > 0
+                    ? "PannyTrainer：已把 " + pawns + " 名殖民者的 " + skills + " 项技能升到 20。"
+                    : "PannyTrainer：没有可提升的技能。",
+                    skills > 0 ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
+                Log.Message("[PannyTrainer] 技能全满：" + pawns + " 人 / " + skills + " 项。");
+            }
+
             if (Widgets.ButtonText(new Rect(inRect.x + 434f, y, 120f, 24f), "修复装备异常(全图)"))
             {
                 int fixedCount = 0;
@@ -416,6 +435,66 @@ namespace PannyTrainer
         }
 
         // ================= 动作 =================
+
+        // 技能全满：把一名殖民者的全部技能拉到 20。
+        // 逆向实证（1.7.5021 移植版 IL）：
+        //  - SkillRecord.set_Level 内部 Math.Clamp(v,0,20)，赋 20 即顶，无旁路；
+        //  - Pawn_SkillTracker 无公开 AllSkills 属性（私有字段 skills，List<SkillRecord>）；
+        //  - GetSkill(越界def) 竟返回 skills[0]（IL 尾部 return skills[0]），
+        //    所以按 DefDatabase<SkillDef>.AllDefs 枚举、用 record.def==skillDef 精确配对，计数才准。
+        // passion（热爱）一律不动。返回实际提升的技能项数。
+        static int MaxAllSkills(Pawn p)
+        {
+            if (p.skills == null) return 0;
+            const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            List<SkillRecord> records = null;
+            try
+            {
+                // "skills" 是私有字段，沿继承链找（同 StripBadEquipment 的做法）
+                FieldInfo f = null;
+                Type t = p.skills.GetType();
+                while (t != null && f == null) { f = t.GetField("skills", F); t = t.BaseType; }
+                object raw = f != null ? f.GetValue(p.skills) : null;
+                records = raw as List<SkillRecord>;
+                if (records == null && raw is System.Collections.IList il)
+                {
+                    records = new List<SkillRecord>();
+                    foreach (object o in il) { if (o is SkillRecord sr) records.Add(sr); }
+                }
+            }
+            catch { }
+            if (records == null)
+            {
+                // 反射失败兜底：按 AllDefs 逐个 GetSkill
+                records = new List<SkillRecord>();
+                foreach (SkillDef sd in DefDatabase<SkillDef>.AllDefs)
+                {
+                    SkillRecord sr = p.skills.GetSkill(sd);
+                    if (sr != null && sr.def == sd && !records.Contains(sr)) records.Add(sr);
+                }
+            }
+            int n = 0;
+            foreach (SkillRecord sr in records)
+            {
+                if (sr == null || sr.def == null) continue;
+                // levelInt 是私有字段，正常不可能 >20；反射兜底保险，理论上不会走到
+                FieldInfo li = typeof(SkillRecord).GetField("levelInt", F);
+                if (li != null)
+                {
+                    int cur = (int)li.GetValue(sr);
+                    if (cur >= 20) continue;
+                }
+                else if (sr.Level >= 20) continue;
+                sr.Level = 20; // set_Level 自动夹到 20
+                n++;
+            }
+            if (n > 0)
+            {
+                // set_Level 是纯赋值不刷缓存（IL 实证），天赋值缓存需手动失效
+                try { p.skills.DirtyAptitudes(); } catch { }
+            }
+            return n;
+        }
 
         // 面板里的「选」：先清空游戏里已有的选择框再单选，
         // 否则双击/连点会把多个单位加进同一个选择框（Select 默认追加）。
