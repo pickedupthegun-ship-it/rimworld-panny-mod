@@ -25,7 +25,10 @@ namespace PannyTrainer
     //   任何异常都发生在替换 __result 之前，失败即原样走全量，绝不会出现
     //   "壳已替换但 Combine 回退全量" 的半吊子状态。
     // 指纹 = ModsConfig.xml 哈希 + 各 mod（PackageId + 全部 .xml 相对路径|长度|UTC mtime）。
-    // 开关：环境变量 PANNY_NO_XMLCACHE=1 → 永不启用；采集失败自动删指纹文件。
+    // 开关（12-10 订正）：**默认关闭，需环境变量 PANNY_XMLCACHE=1 才启用**。
+    //   原写法是 PANNY_NO_XMLCACHE=1 才关，等于"没设变量=开"，与文档"默认关闭"不符；
+    //   只是因为它装在 SCOS/模块初始化（+68s）而侥幸没生效。本文件的落点问题见 B57/B58：
+    //   真要启用，须把 Boot() 挪到 Mod 子类构造函数（参考 LoadStageTiming.cs 的 PannyLoadMod）。
     [StaticConstructorOnStartup]
     public static class XmlUnifiedCache
     {
@@ -40,7 +43,8 @@ namespace PannyTrainer
 
         static void Boot()
         {
-            if (patched || Disabled) return;
+            if (patched) return;
+            if (Disabled) { patched = true; Trace("未启用（默认关；需要时设环境变量 PANNY_XMLCACHE=1）"); return; }
             try
             {
                 var h = new Harmony("panny.trainer.xmlcache");
@@ -74,7 +78,8 @@ namespace PannyTrainer
 
         static bool Disabled
         {
-            get { try { return Environment.GetEnvironmentVariable("PANNY_NO_XMLCACHE") == "1"; } catch { return true; } }
+            // 默认关闭：只有显式 PANNY_XMLCACHE=1 才启用（黄金规则 6：默认值即真实行为）
+            get { try { return Environment.GetEnvironmentVariable("PANNY_XMLCACHE") != "1"; } catch { return true; } }
         }
 
         // 本进程状态
