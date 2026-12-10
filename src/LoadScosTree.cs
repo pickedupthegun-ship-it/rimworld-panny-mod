@@ -167,53 +167,49 @@ namespace PannyTrainer
         }
 
         // ---------------- 计时钩 ----------------
-        // 不用 __originalMethod 注入（对 cctor 不保险），用本线程栈配对：
-        // CallAll 顺序执行 + 嵌套触发 LIFO，栈序与执行序天然一致。
-        [ThreadStatic] static Stack<long> Stamps;
-        [ThreadStatic] static Stack<string> Keys;
-
-        public static void Before(Type __declaringType)
+        // 注入参数名雷区（02:57 场实测：HarmonyX 拒绝 __declaringType；v1 的 __instance
+        // 可用但不能带类型参数名）→ 干脆不用任何注入参数：每个 cctor 一个 Hook 实例，
+        // 类型在构造时闭包捕获，起点存实例字段，prefix/finalizer 都是实例方法。
+        // finalizer 而非 postfix：cctor 抛异常也保证计时闭合。
+        sealed class Hook
         {
-            try
-            {
-                Stack<long> st = Stamps ?? (Stamps = new Stack<long>());
-                Stack<string> ks = Keys ?? (Keys = new Stack<string>());
-                st.Push(Stopwatch.GetTimestamp());
-                ks.Push(__declaringType == null ? "?" : KeyOf(__declaringType));
-                System.Threading.Interlocked.Increment(ref cctorCalls);
-            }
-            catch { }
-        }
+            readonly string Key;
+            readonly string Asm;
+            long t0;
 
-        // 用 finalizer 而非 postfix：cctor 抛异常时 finalizer 依然执行（不声明 __exception
-        // 参数 = 不吞异常，零行为改动），保证栈配对不错位。
-        public static void After()
-        {
-            try
+            public Hook(Type t)
             {
-                Stack<long> st = Stamps;
-                Stack<string> ks = Keys;
-                if (st == null || st.Count == 0 || ks == null || ks.Count == 0) return;
-                long t0 = st.Pop();
-                string key = ks.Pop();
-                long t1 = Stopwatch.GetTimestamp();
-                double dur = (t1 - t0) / Freq;
-                double at = (t1 - BootStamp) / Freq + BootOffsetS;
-                string asm = "";
-                int b = key.LastIndexOf('[');
-                if (b >= 0 && key.EndsWith("]")) asm = key.Substring(b + 1, key.Length - b - 2);
-                lock (Lock)
-                {
-                    Add(Types, key, dur, at);
-                    if (asm.Length > 0) Add(Assemblies, asm, dur, at);
-                }
-                if (at - lastFlushS > 5.0)
-                {
-                    lastFlushS = at;
-                    WriteReport();
-                }
+                Key = KeyOf(t);
+                int b = Key.LastIndexOf('[');
+                Asm = (b >= 0 && Key.EndsWith("]")) ? Key.Substring(b + 1, Key.Length - b - 2) : "";
             }
-            catch { }
+
+            public void Before()
+            {
+                t0 = Stopwatch.GetTimestamp();
+                try { System.Threading.Interlocked.Increment(ref cctorCalls); } catch { }
+            }
+
+            public void After()
+            {
+                try
+                {
+                    long t1 = Stopwatch.GetTimestamp();
+                    double dur = (t1 - t0) / Freq;
+                    double at = (t1 - BootStamp) / Freq + BootOffsetS;
+                    lock (Lock)
+                    {
+                        Add(Types, Key, dur, at);
+                        if (Asm.Length > 0) Add(Assemblies, Asm, dur, at);
+                    }
+                    if (at - lastFlushS > 5.0)
+                    {
+                        lastFlushS = at;
+                        WriteReport();
+                    }
+                }
+                catch { }
+            }
         }
 
         // RimUnity 专用（无 this 参数需求，独立 key）
@@ -297,11 +293,14 @@ namespace PannyTrainer
                         ConstructorInfo cctor = null;
                         try { cctor = t.TypeInitializer; } catch { }
                         if (cctor == null) { skipped++; continue; }   // 无显式静态构造 = 0 秒，无需挂
+                        Hook hk = new Hook(t);
                         try
                         {
+                            // HarmonyMethod(Delegate)：实例方法绑定闭包类型，
+                            // 完全绕开注入参数名（本运行时 HarmonyX 不支持 __declaringType/__originalMethod）。
                             h.Patch(cctor,
-                                prefix: new HarmonyMethod(typeof(LoadScosTree), "Before"),
-                                finalizer: new HarmonyMethod(typeof(LoadScosTree), "After"));
+                                prefix: new HarmonyMethod((Action)hk.Before),
+                                finalizer: new HarmonyMethod((Action)hk.After));
                             ok++;
                         }
                         catch (Exception e2)
