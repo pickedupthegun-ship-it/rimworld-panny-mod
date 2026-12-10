@@ -14,11 +14,11 @@ namespace PannyTrainer
     // 所以这里手动画滚动区，自己控制每一行的位置。
     public static class PawnManager
     {
-        public enum Kind { Ours, Slave, Prisoner, Guest, Animal, Enemy, Corpse }
+        public enum Kind { Ours, Slave, Prisoner, Guest, Animal, Enemy, Corpse, CorpseOther }
 
         static readonly string[] KindNames =
         {
-            "我方人员", "奴隶", "囚犯", "客人/中立", "动物", "敌人", "尸体（我方）"
+            "我方人员", "奴隶", "囚犯", "客人/中立", "动物", "敌人", "尸体（我方）", "尸体（敌方/中立）"
         };
 
         const float RowH = 28f;
@@ -117,7 +117,10 @@ namespace PannyTrainer
                 {
                     Corpse c = t as Corpse;
                     if (c == null || c.InnerPawn == null) continue;
-                    list.Add(new Entry { pawn = c.InnerPawn, corpse = c, kind = Kind.Corpse });
+                    // 12-11 修 bug：旧版所有尸体都进 Kind.Corpse（组名却叫"我方"），
+                    // 导致「全图复活我方」把敌人也复活。现按内层 pawn 的阵营分流两组。
+                    Kind ck = HealUtil.BelongsToPlayer(c.InnerPawn) ? Kind.Corpse : Kind.CorpseOther;
+                    list.Add(new Entry { pawn = c.InnerPawn, corpse = c, kind = ck });
                 }
             }
             catch (Exception e)
@@ -150,9 +153,11 @@ namespace PannyTrainer
 
         static bool PassesFilter(Entry e)
         {
+            // 我方页：我方/奴隶/囚犯/我方尸体（敌方尸体不混入——12-11 修复的核心）
             if (_filter == 1 && e.kind != Kind.Ours && e.kind != Kind.Slave
                           && e.kind != Kind.Prisoner && e.kind != Kind.Corpse) return false;
-            if (_filter == 2 && e.kind != Kind.Enemy) return false;
+            // 敌人页：敌人 + 敌方/中立尸体
+            if (_filter == 2 && e.kind != Kind.Enemy && e.kind != Kind.CorpseOther) return false;
             if (!string.IsNullOrEmpty(_search))
             {
                 if (NameOf(e.pawn).IndexOf(_search, StringComparison.OrdinalIgnoreCase) < 0) return false;
@@ -193,9 +198,17 @@ namespace PannyTrainer
             if (Widgets.ButtonText(new Rect(inRect.x + 116f, y, 110f, 24f), "全图复活我方"))
             {
                 var dead = new List<Pawn>();
-                foreach (Entry e in _entries) if (e.kind == Kind.Corpse) dead.Add(e.pawn);
-                int n = HealUtil.Revive(dead);
-                Messages.Message("PannyTrainer：已复活 " + n + " 名单位。", MessageTypeDefOf.PositiveEvent, false);
+                int skipped = 0;
+                foreach (Entry e in _entries)
+                {
+                    if (e.kind == Kind.Corpse) dead.Add(e.pawn);
+                    else if (e.kind == Kind.CorpseOther) skipped++;
+                }
+                int n = HealUtil.ReviveOursOnly(dead);
+                Messages.Message("PannyTrainer：已复活 " + n + " 名我方单位。"
+                    + (skipped > 0 ? "（跳过敌方/中立尸体 " + skipped + " 具）" : ""),
+                    MessageTypeDefOf.PositiveEvent, false);
+                Log.Message("[PannyTrainer] 全图复活我方：" + n + " 具复活，跳过敌方/中立尸体 " + skipped + " 具。");
                 _cacheTick = -99999;
             }
 
@@ -315,11 +328,21 @@ namespace PannyTrainer
             // ---- 行内按钮（从右往左排）
             if (e.corpse != null)
             {
+                bool hostileCorpse = e.kind == Kind.CorpseOther;
                 right -= BtnW;
-                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), "复活"))
+                if (Widgets.ButtonText(new Rect(right, by, BtnW, BtnH), hostileCorpse ? "晕" : "复"))
                 {
                     int n = HealUtil.Revive(new List<Pawn> { p });
-                    Messages.Message(n > 0 ? "PannyTrainer：已复活 " + NameOf(p) + "。"
+                    string note = "";
+                    if (n > 0 && hostileCorpse)
+                    {
+                        // 复活敌人后必须打晕（与 TrainerWindow 选中复活一致）。
+                        // 阵营要用入参 kind 判断：复活后尸体消失，下一轮刷新会被分类成 Enemy，
+                        // 若届时再查会漏打（12-11）
+                        HealUtil.DownOutsiders(new List<Pawn> { p });
+                        note = "（已打晕，可逮捕）";
+                    }
+                    Messages.Message(n > 0 ? "PannyTrainer：已复活 " + NameOf(p) + note + "。"
                                          : "PannyTrainer：复活失败（尸体可能已消失）。",
                         n > 0 ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
                     _cacheTick = -99999;
@@ -372,7 +395,19 @@ namespace PannyTrainer
 
         static string Describe(Pawn p, Entry e)
         {
-            if (e.corpse != null) return "尸体 · " + (p.LabelShort ?? "");
+            // 尸体行要说清阵营，否则「尸体（我方）」组标题容易被误读（12-11）
+            if (e.corpse != null)
+            {
+                string side;
+                if (e.kind == Kind.Corpse) side = "我方";
+                else if (HealUtil.BelongsToPlayer(p)) side = "我方";
+                else
+                {
+                    Faction cf = p.HostFaction ?? p.Faction;
+                    side = cf != null ? cf.Name : "中立";
+                }
+                return "尸体 · " + side + " · " + (p.LabelShort ?? "");
+            }
 
             string who;
             switch (e.kind)

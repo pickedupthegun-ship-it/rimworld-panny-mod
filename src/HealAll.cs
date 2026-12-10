@@ -129,10 +129,13 @@ namespace PannyTrainer
             return r;
         }
 
-        // 阵营判定（不看生死状态）：殖民者、囚犯、奴隶、属于玩家的动物
+        // 阵营判定（不看生死状态）：属于玩家的（殖民者/机甲/动物）、囚犯、奴隶
+        // 12-11 补：Faction==OfPlayer 兜底——死亡殖民者 IsColonistPlayerControlled 可能为 false，
+        // 机甲此前两头不沾（既非动物也非殖民者），会漏出 DeadOurs/复活列表
         public static bool BelongsToPlayer(Pawn p)
         {
             if (p == null) return false;
+            if (p.Faction == Faction.OfPlayer) return true;
             if (p.IsColonistPlayerControlled) return true;
             if (p.IsPrisonerOfColony || p.IsSlaveOfColony) return true;
             if (p.RaceProps != null && p.RaceProps.Animal && p.Faction == Faction.OfPlayer) return true;
@@ -194,6 +197,24 @@ namespace PannyTrainer
             }
             catch { }
             return r;
+        }
+
+        // 12-11 新增：只复活属于玩家的尸体（供人员列表「全图复活我方」使用）。
+        // 与 Revive 分开写，是因为 Revive 还被"选中复活"用着——那条路是允许复活敌人的，
+        // 只是复活后由 DownOutsiders 打晕。两条语义不能混。
+        public static int ReviveOursOnly(List<Pawn> dead)
+        {
+            var filtered = new List<Pawn>();
+            int skipped = 0;
+            foreach (Pawn p in dead)
+            {
+                if (p == null) continue;
+                if (BelongsToPlayer(p)) filtered.Add(p);
+                else skipped++;
+            }
+            if (skipped > 0)
+                Log.Message("[PannyTrainer] 全图复活我方：按阵营再过滤掉 " + skipped + " 具非我方尸体。");
+            return Revive(filtered);
         }
 
         public static int Revive(List<Pawn> dead)
