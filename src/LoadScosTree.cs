@@ -4,43 +4,42 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
 using Verse;
 
 namespace PannyTrainer
 {
-    // SCOS 分解探针（2026-12-11 窗口二，纯测量、零行为改动）。
+    // SCOS 分解探针 v2（2026-12-11 窗口二，纯测量、零行为改动）。
     //
-    // 要解决的问题：调研_启动剖面39.8秒 §3.2 —— SCOS 静态构造 CallAll 共 21.03s，
+    // 要解决的问题：调研_启动剖面39.8秒 §3.2 —— SCOS 静态构造合计约 21~24s，
     // 其中只能点名 Harmony 补丁类 2.59s + VehicleHarmony 2.72s ≈ 5.3s，剩约 16 秒
-    // 是各 mod 自己的静态构造函数体，没有归因。这是全项目唯一还能被砍的 10 秒级杠杆
-    // （XML 段上限 4.2s 已证伪 B64，Def 交叉引用 <0.6s 已证伪）。
+    // 是各 mod 自己的静态构造函数体，没有归因。全项目唯一还能被砍的 10 秒级杠杆。
     //
-    // 手法（README 给下一窗口建议 2 的既定方案）：
-    //   钩 A：System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(RuntimeTypeHandle)
-    //         —— StaticConstructorOnStartupUtility.CallAll 的循环体就是它（IL 实证）。
-    //         prefix/postfix 只打 Stopwatch，按 handle 反查 Type.FullName + 程序集文件名聚合。
-    //         全局限定：它对一切泛型/运行时静态构造生效，量大（数千~数万），但每条只做两次
-    //         GetTimestamp + 字典查——LoadProfileTree 同量级 79,200 根块实测零行为改动，安全。
-    //   钩 B：RimUnity.Rendering.LoadingWarmup.CompileBeforeMenu（5.29s 着色器预编译，
-    //         总纲 §10.7 已确认存在且非 QueueMapWarmup；本机 metadata 实证该类此方法存在、
-    //         且无 <CompileBeforeMenu>d__ 状态机 → 非迭代器，可直接挂）。
-    //         程序集可能缺席或改名：找不到只 log+跳过，绝不抛。
+    // v1 教训（02:39 场实测）：钩 mscorlib 的 RuntimeHelpers.RunClassConstructor 无效——
+    // 它是 QCall/internalcall，Harmony patch 成功（报 2/2）但 postfix 实际从不执行
+    // （计数 982 全是别的调用路径）。RimUnity:CompileBeforeMenu 那条倒是测到了：0.761s
+    // （02:41 场，比 02:05 场的 5.287s 短，待更多场次确认）。
     //
-    // 聚合归属：静态构造的执行顺序即触发它的代码所在调用栈。给每个线程维护调用栈，
-    // 遇到嵌套 RunClassConstructor 时归到最外层触发者，另出一张「按触发链 Top」表——
-    // 这样即使某 mod 的 cctor 里又拉别人的 cctor，也能看清是谁先动的手。
+    // v2 手法（不依赖任何不可 patch 的方法）：
+    //   1) 复刻 CallAll 的枚举：Verse.MainPage.AllAssemblies 里取
+    //      [StaticConstructorOnStartup] 标注的类型（ReflectionTypeLoadException 回滚到
+    //      可加载子集，行为与引擎一致）；
+    //   2) 对每个类型的 .cctor（GetDeclaredMethods 找 Constructor-.cctor，静态、无参）
+    //      装 prefix/postfix —— 这是 mod 自己程序集里的普通 IL 方法，LoadProfileTree
+    //      证明此类 patch 完全可靠（本场 7/7 全中）；
+    //   3) 聚合 key = Type.FullName [assembly.dll]；cctor 里若又触发别人（泛型实例化等），
+    //      那部分时间计入本条 TotalS —— 与 v1「含内层」口径一致；
+    //   4) RimUnity.Rendering.LoadingWarmup.CompileBeforeMenu 总时长钩保留（v1 已验证有效）。
+    //
+    // 注意：CallAll 只调**还没跑过**的 cctor。我们在 CreateModClasses 落点（+16s）装探针，
+    // 早于 CallAll（+52s），全部 SCOS cctor 都还没执行 → 都能挂上。个别 mod 在
+    // Mod 构造函数阶段就触发自己 cctor 的，挂不上时已在运行、跳过即可（会记 SKIP-RUN）。
     //
     // 纪律（B57/B58/B45/B60）：
-    //   落点 = Mod 子类构造函数（别装 SCOS，装了 SCOS 就测不到 SCOS）；
-    //   PannyProfileMod / PannyLoadMod 所在包 = PannyTrainer_v2（activeMods 索引 149），
-    //   其构造函数在 CreateModClasses 段按序执行，早于全部 SCOS —— 本类装在其后，
-    //   不与前两个探针抢时序；
-    //   默认开，唯一关闭方式 = 环境变量 PANNY_NOSCOS=1，Player.log 打「已注册 N/M」自证；
-    //   prefix/postfix 只读时间戳，不改参数/返回值/异常，异常全部内部吃掉。
-    //   输出：Logs\PannyScos.txt（Top 榜 + 触发链）+ 一行自证。
+    //   落点 = Mod 子类构造函数；默认开，唯一关闭方式 = 环境变量 PANNY_NOSCOS=1，
+    //   Player.log 打「已注册 N/M」自证；prefix/postfix 只读时间戳，不改参数/返回值/异常，
+    //   异常全部内部吃掉。输出 Logs\PannyScos.txt。
     public class PannyScosMod : Mod
     {
         public PannyScosMod(ModContentPack content) : base(content)
@@ -63,24 +62,24 @@ namespace PannyTrainer
             public double FirstAtS = -1;
         }
 
-        const int MaxKeys = 8000;        // 聚合表封顶，防失控
-        const double FlushGapS = 5.0;
+        const int MaxKeys = 8000;
 
         static readonly object Lock = new object();
         static readonly double Freq = Stopwatch.Frequency;
         static readonly Dictionary<string, Stat> Types = new Dictionary<string, Stat>(StringComparer.Ordinal);
         static readonly Dictionary<string, Stat> Assemblies = new Dictionary<string, Stat>(StringComparer.Ordinal);
-        static readonly Dictionary<string, Stat> Roots = new Dictionary<string, Stat>(StringComparer.Ordinal);
-        static readonly Dictionary<RuntimeTypeHandle, string> NameCache = new Dictionary<RuntimeTypeHandle, string>();
-        [ThreadStatic] static Stack<int> Depth;   // 本线程嵌套深度：空 = 最外层触发者
-        // 已知局限：cctor 抛异常时 postfix 不执行，Depth 会多留一层，
-        // 只影响 Roots（触发链）表的后续准确性；Types/Assemblies 两表不受影响。
 
         static long BootStamp;
         static double BootOffsetS;
         static bool booted;
         static double lastFlushS = -99;
-        static long calls, selfOverheadTicks;
+        static long cctorCalls;
+
+        static string Short(string m)
+        {
+            if (m == null) return "?";
+            return m.Length > 80 ? m.Substring(0, 80) : m;
+        }
 
         static string F2(double v) { return v.ToString("F2", CultureInfo.InvariantCulture); }
         static string F3(double v) { return v.ToString("F3", CultureInfo.InvariantCulture); }
@@ -127,14 +126,17 @@ namespace PannyTrainer
             sb.Append("\n== ").Append(title).Append(" ==\n");
             List<KeyValuePair<string, Stat>> l;
             lock (Lock) l = Top(map, n);
+            double sum = 0;
             for (int i = 0; i < l.Count; i++)
             {
                 Stat v = l[i].Value;
+                sum += v.TotalS;
                 sb.Append("  n=").Append(v.N).Append("  累计 ").Append(F3(v.TotalS)).Append("s")
                   .Append("  单次最长 ").Append(F3(v.MaxS)).Append("s")
                   .Append("  首现 @").Append(F2(v.FirstAtS)).Append("s   ")
                   .Append(l[i].Key).Append('\n');
             }
+            sb.Append("  -- 小计 ").Append(F3(sum)).Append("s（前 ").Append(l.Count).Append(" 条）\n");
             if (l.Count == 0) sb.Append("  (还没有数据)\n");
         }
 
@@ -143,82 +145,60 @@ namespace PannyTrainer
             try
             {
                 StringBuilder sb = new StringBuilder(65536);
-                sb.Append("SCOS 分解摘要（PannyScos）  生成于 ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append('\n');
-                long c; double ov;
-                lock (Lock) { c = calls; ov = selfOverheadTicks; }
-                sb.Append("RunClassConstructor 计数 = ").Append(c)
-                  .Append("，探针自身累计开销 ").Append(F3(ov / Freq)).Append("s\n");
-                Table(sb, "A. 按类型 Top80（累计含其内层触发的其它 cctor）", Types, 80);
+                sb.Append("SCOS 分解摘要 v2（PannyScos）  生成于 ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append('\n');
+                int tp, asm;
+                lock (Lock) { tp = Types.Count; asm = Assemblies.Count; }
+                sb.Append("已计 cctor 类型数 = ").Append(tp).Append("，程序集数 = ").Append(asm).Append('\n');
+                Table(sb, "A. 按类型 Top120（cctor 累计，含其内层触发的其它初始化）", Types, 120);
                 Table(sb, "B. 按程序集文件 Top60", Assemblies, 60);
-                Table(sb, "C. 按最外层触发链 Top60（该调用发生在谁的补丁/初始化里）", Roots, 60);
                 lock (Lock)
                     File.WriteAllText(Path.Combine(LogDir(), "PannyScos.txt"), sb.ToString(), Encoding.UTF8);
             }
             catch { }
         }
 
-        // handle -> "Type.FullName [assembly.dll]"，带缓存（cctor 期间 Type 反射可能受限，全部 try 住）
-        static string Describe(RuntimeTypeHandle h)
+        static string KeyOf(Type t)
         {
-            lock (Lock)
-            {
-                string cached;
-                if (NameCache.TryGetValue(h, out cached)) return cached;
-            }
-            string name;
-            try
-            {
-                Type t = Type.GetTypeFromHandle(h);
-                if (t == null) name = "(null)";
-                else
-                {
-                    string fn = "?";
-                    try { fn = t.FullName ?? t.Name; } catch { }
-                    string asm = "";
-                    try { if (t.Assembly != null) asm = Path.GetFileName(t.Assembly.Location); } catch { }
-                    name = fn + (asm.Length > 0 ? " [" + asm + "]" : "");
-                }
-            }
-            catch { name = "(describe失败)"; }
-            lock (Lock) { if (NameCache.Count < MaxKeys) NameCache[h] = name; }
-            return name;
+            string fn = "?";
+            try { fn = t.FullName ?? t.Name; } catch { }
+            string asm = "";
+            try { if (t.Assembly != null) asm = Path.GetFileName(t.Assembly.Location); } catch { }
+            return fn + (asm.Length > 0 ? " [" + asm + "]" : " [" + t.Assembly.GetName().Name + "]");
         }
 
-        // ---------------- 钩 A：RunClassConstructor ----------------
-        public static void CBefore(RuntimeTypeHandle type, out long __state)
+        // ---------------- 计时钩 ----------------
+        // 不用 __originalMethod 注入（对 cctor 不保险），用本线程栈配对：
+        // CallAll 顺序执行 + 嵌套触发 LIFO，栈序与执行序天然一致。
+        [ThreadStatic] static Stack<long> Stamps;
+        [ThreadStatic] static Stack<string> Keys;
+
+        public static void Before(Type __declaringType)
         {
-            long t0 = Stopwatch.GetTimestamp();
-            __state = t0;
             try
             {
-                Stack<int> st = Depth ?? (Depth = new Stack<int>());
-                st.Push(0);
-            }
-            catch { }
-            // 热路径（数千~数万条）：不拿全局锁，用 Interlocked 记自检开销
-            try
-            {
-                System.Threading.Interlocked.Increment(ref calls);
-                System.Threading.Interlocked.Add(ref selfOverheadTicks, Stopwatch.GetTimestamp() - t0);
+                Stack<long> st = Stamps ?? (Stamps = new Stack<long>());
+                Stack<string> ks = Keys ?? (Keys = new Stack<string>());
+                st.Push(Stopwatch.GetTimestamp());
+                ks.Push(__declaringType == null ? "?" : KeyOf(__declaringType));
+                System.Threading.Interlocked.Increment(ref cctorCalls);
             }
             catch { }
         }
 
-        public static void CAfter(RuntimeTypeHandle type, long __state)
+        // 用 finalizer 而非 postfix：cctor 抛异常时 finalizer 依然执行（不声明 __exception
+        // 参数 = 不吞异常，零行为改动），保证栈配对不错位。
+        public static void After()
         {
             try
             {
+                Stack<long> st = Stamps;
+                Stack<string> ks = Keys;
+                if (st == null || st.Count == 0 || ks == null || ks.Count == 0) return;
+                long t0 = st.Pop();
+                string key = ks.Pop();
                 long t1 = Stopwatch.GetTimestamp();
-                double dur = (t1 - __state) / Freq;
+                double dur = (t1 - t0) / Freq;
                 double at = (t1 - BootStamp) / Freq + BootOffsetS;
-                Stack<int> st = Depth;
-                bool outer = false;
-                if (st != null && st.Count > 0)
-                {
-                    st.Pop();
-                    outer = st.Count == 0;   // 最外层：这条是 CallAll/补丁类直接触发的
-                }
-                string key = Describe(type);
                 string asm = "";
                 int b = key.LastIndexOf('[');
                 if (b >= 0 && key.EndsWith("]")) asm = key.Substring(b + 1, key.Length - b - 2);
@@ -226,9 +206,8 @@ namespace PannyTrainer
                 {
                     Add(Types, key, dur, at);
                     if (asm.Length > 0) Add(Assemblies, asm, dur, at);
-                    if (outer) Add(Roots, key, dur, at);
                 }
-                if (at - lastFlushS > FlushGapS)
+                if (at - lastFlushS > 5.0)
                 {
                     lastFlushS = at;
                     WriteReport();
@@ -237,18 +216,53 @@ namespace PannyTrainer
             catch { }
         }
 
-        // ---------------- 装配 ----------------
-        static MethodInfo FindMethod(Type t, string name, BindingFlags flags)
+        // RimUnity 专用（无 this 参数需求，独立 key）
+        public static void WBefore(out long __state) { __state = Stopwatch.GetTimestamp(); }
+
+        public static void WAfter(long __state)
         {
             try
             {
-                if (t == null) return null;
-                MethodInfo[] all = t.GetMethods(flags);
-                for (int i = 0; i < all.Length; i++)
-                    if (string.Equals(all[i].Name, name, StringComparison.Ordinal)) return all[i];
+                long t1 = Stopwatch.GetTimestamp();
+                double dur = (t1 - __state) / Freq;
+                double at = (t1 - BootStamp) / Freq + BootOffsetS;
+                lock (Lock) Add(Types, "RimUnity:CompileBeforeMenu", dur, at);
             }
             catch { }
-            return null;
+        }
+
+        // ---------------- 装配 ----------------
+        static List<Type> CollectScosTypes()
+        {
+            List<Type> outList = new List<Type>();
+            try
+            {
+                Assembly[] asms = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < asms.Length; i++)
+                {
+                    Type[] ts = null;
+                    try { ts = asms[i].GetTypes(); }
+                    catch (ReflectionTypeLoadException rtle)
+                    {
+                        ts = rtle.Types;   // 与引擎同处理：取可加载子集
+                    }
+                    catch { }
+                    if (ts == null) continue;
+                    for (int j = 0; j < ts.Length; j++)
+                    {
+                        try
+                        {
+                            Type t = ts[j];
+                            if (t == null || !t.IsClass) continue;
+                            object[] attrs = t.GetCustomAttributes(typeof(StaticConstructorOnStartup), false);
+                            if (attrs != null && attrs.Length > 0) outList.Add(t);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return outList;
         }
 
         public static void Boot()
@@ -268,25 +282,43 @@ namespace PannyTrainer
                 }
 
                 Harmony h = new Harmony("panny.trainer.scostree");
-                int ok = 0, total = 0;
-                List<string> missing = new List<string>();
+                int ok = 0, total = 0, skipped = 0;
+                List<string> errs = new List<string>();
 
-                // 钩 A：RuntimeHelpers.RunClassConstructor（SCOS 的循环体）
-                total++;
-                MethodInfo rcc = FindMethod(typeof(RuntimeHelpers), "RunClassConstructor",
-                    BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-                if (rcc == null) missing.Add("RuntimeHelpers.RunClassConstructor");
-                else try
+                List<Type> scos = CollectScosTypes();
+                for (int i = 0; i < scos.Count; i++)
                 {
-                    h.Patch(rcc,
-                        prefix: new HarmonyMethod(typeof(LoadScosTree), "CBefore"),
-                        postfix: new HarmonyMethod(typeof(LoadScosTree), "CAfter"));
-                    ok++;
+                    Type t = scos[i];
+                    total++;
+                    try
+                    {
+                        // .NET Core 系运行时（本场堆栈实证 System.Private.CoreLib）：
+                        // Type.TypeInitializer 直接给出 .cctor 的 ConstructorInfo。
+                        ConstructorInfo cctor = null;
+                        try { cctor = t.TypeInitializer; } catch { }
+                        if (cctor == null) { skipped++; continue; }   // 无显式静态构造 = 0 秒，无需挂
+                        try
+                        {
+                            h.Patch(cctor,
+                                prefix: new HarmonyMethod(typeof(LoadScosTree), "Before"),
+                                finalizer: new HarmonyMethod(typeof(LoadScosTree), "After"));
+                            ok++;
+                        }
+                        catch (Exception e2)
+                        {
+                            if (errs.Count < 5) errs.Add(t.Name + "(" + Short(e2.Message) + ")");
+                            skipped++;
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        if (errs.Count < 5) errs.Add("(collect)" + Short(e.Message));
+                        skipped++;
+                    }
                 }
-                catch (Exception e) { missing.Add("RunClassConstructor(" + e.Message + ")"); }
 
-                // 钩 B：RimUnity LoadingWarmup.CompileBeforeMenu（缺席则跳过）
-                total++;
+                // RimUnity LoadingWarmup.CompileBeforeMenu（缺席则跳过）
+                int ruTotal = 0, ruOk = 0;
                 Type lu = null;
                 try
                 {
@@ -295,46 +327,36 @@ namespace PannyTrainer
                         try { lu = asms[i].GetType("RimUnity.Rendering.LoadingWarmup", false); } catch { }
                 }
                 catch { }
-                if (lu == null) missing.Add("RimUnity.LoadingWarmup(缺席)");
-                else
+                if (lu != null)
                 {
-                    MethodInfo cbm = FindMethod(lu, "CompileBeforeMenu",
-                        BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
-                    if (cbm == null) missing.Add("LoadingWarmup.CompileBeforeMenu");
-                    else try
+                    ruTotal = 1;
+                    try
                     {
-                        h.Patch(cbm,
-                            prefix: new HarmonyMethod(typeof(LoadScosTree), "WBefore"),
-                            postfix: new HarmonyMethod(typeof(LoadScosTree), "WAfter"));
-                        ok++;
+                        MethodInfo cbm = null;
+                        MethodInfo[] ms = lu.GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                        for (int i = 0; i < ms.Length; i++)
+                            if (string.Equals(ms[i].Name, "CompileBeforeMenu", StringComparison.Ordinal)) { cbm = ms[i]; break; }
+                        if (cbm != null)
+                        {
+                            h.Patch(cbm,
+                                prefix: new HarmonyMethod(typeof(LoadScosTree), "WBefore"),
+                                postfix: new HarmonyMethod(typeof(LoadScosTree), "WAfter"));
+                            ruOk = 1;
+                        }
                     }
-                    catch (Exception e) { missing.Add("CompileBeforeMenu(" + e.Message + ")"); }
+                    catch { }
                 }
 
-                Log.Message("[PannyScos] SCOS 分解探针已注册 " + ok + "/" + total + " @+" +
-                    F2(NowS()) + "s" + (missing.Count > 0 ? "，缺失: " + string.Join(", ", missing.ToArray()) : ""));
+                Log.Message("[PannyScos] SCOS 分解探针 v2：cctor 已装 " + ok + "/" + total +
+                    "（跳过 " + skipped + "），RimUnity " + ruOk + "/" + ruTotal + " @+" + F2(NowS()) + "s" +
+                    (errs.Count > 0 ? "，例: " + string.Join(" | ", errs.ToArray()) : ""));
                 try
                 {
                     AppDomain.CurrentDomain.ProcessExit += delegate { try { WriteReport(); } catch { } };
                 }
                 catch { }
+                try { WriteReport(); } catch { }
             }
-        }
-
-        // 钩 B 专用：CompileBeforeMenu 无 type handle 参数，state 用 long，
-        // 记到 Types["RimUnity:CompileBeforeMenu"]（与 cctor 同表不同 key）。
-        public static void WBefore(out long __state) { __state = Stopwatch.GetTimestamp(); }
-
-        public static void WAfter(long __state)
-        {
-            try
-            {
-                long t1 = Stopwatch.GetTimestamp();
-                double dur = (t1 - __state) / Freq;
-                double at = (t1 - BootStamp) / Freq + BootOffsetS;
-                lock (Lock) Add(Types, "RimUnity:CompileBeforeMenu", dur, at);
-            }
-            catch { }
         }
     }
 }
