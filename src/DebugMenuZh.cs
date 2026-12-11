@@ -1073,6 +1073,10 @@ namespace PannyTrainer
             new Dictionary<string, string>(StringComparer.Ordinal);
         static readonly Regex ThreatPoints =
             new Regex(@"^(\d[\d,]*) threat points$", RegexOptions.Compiled);
+        // defName 形态：无空格、字母开头、含大小写或下划线，长度≥4。
+        static readonly Regex DefNameLike =
+            new Regex(@"^[A-Za-z][A-Za-z0-9_]{3,}$", RegexOptions.Compiled);
+        static Dictionary<string, string> defLabelIndex;   // 懒建：defName → 已汉化 label
         static bool active;
 
         static DebugMenuZh()
@@ -1254,7 +1258,72 @@ namespace PannyTrainer
                     return Map[k];
                 }
             }
+
+            // 子菜单里用 defName 当标签的项：懒建 defName→已汉化 label 索引兜底。
+            if (DefNameLike.IsMatch(label))
+            {
+                EnsureDefIndex();
+                if (defLabelIndex != null && defLabelIndex.TryGetValue(label, out zh)) return zh;
+            }
             return null;
+        }
+
+        // 只建一次；遍历所有 Def 数据库，收录「defName ≠ 已汉化 label」的映射。
+        // 全程 try/catch，任何失败都只是放弃兜底，不影响游戏。
+        static void EnsureDefIndex()
+        {
+            if (defLabelIndex != null) return;
+            var idx = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                Type gdb = AccessTools.TypeByName("Verse.GenDefDatabase");
+                MethodInfo all = gdb == null ? null : AccessTools.Method(gdb, "AllDefTypesWithDatabases");
+                if (all == null) { defLabelIndex = idx; return; }
+                var types = all.Invoke(null, null) as System.Collections.IEnumerable;
+                if (types == null) { defLabelIndex = idx; return; }
+                Type defBase = AccessTools.TypeByName("Verse.Def");
+                if (defBase == null) { defLabelIndex = idx; return; }
+                FieldInfo fName = AccessTools.Field(defBase, "defName");
+                FieldInfo fLabel = AccessTools.Field(defBase, "label");
+                Type dbOpen = typeof(Verse.DefDatabase<>);
+                if (fName == null || fLabel == null || dbOpen == null) { defLabelIndex = idx; return; }
+                foreach (object o in types)
+                {
+                    Type dt = o as Type;
+                    if (dt == null || dt.IsGenericType) continue;   // AllDefTypesWithDatabases 产出的是 Def 子类
+                    try
+                    {
+                        Type closed = dbOpen.MakeGenericType(dt);
+                        PropertyInfo allDefs = closed.GetProperty("AllDefsListForReading",
+                            BindingFlags.Public | BindingFlags.Static);
+                        if (allDefs == null) continue;
+                        var list = allDefs.GetValue(null, null) as System.Collections.IEnumerable;
+                        if (list == null) continue;
+                        foreach (object def in list)
+                        {
+                            if (def == null) continue;
+                            try
+                            {
+                                string dn = fName.GetValue(def) as string;
+                                string lb = fLabel.GetValue(def) as string;
+                                if (string.IsNullOrEmpty(dn) || string.IsNullOrEmpty(lb)) continue;
+                                if (dn == lb) continue;                       // label 就是 defName，无中文，跳过
+                                bool cjk = false;
+                                for (int i = 0; i < lb.Length; i++)
+                                    if (lb[i] >= 0x4E00 && lb[i] <= 0x9FFF) { cjk = true; break; }
+                                if (cjk && !idx.ContainsKey(dn)) idx[dn] = lb;
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyDebugZh] defName 索引构建失败（不影响其余汉化）：" + e.Message);
+            }
+            defLabelIndex = idx;
         }
     }
 }
