@@ -460,8 +460,7 @@ namespace PannyTrainer
                     return;
                 }
                 MethodInfo labelNow = AccessTools.PropertyGetter(nodeType, "LabelNow");
-                MethodInfo doLabel = AccessTools.Method(dialogType, "DoLabel",
-                    new[] { typeof(string), typeof(float), typeof(float) });
+                MethodInfo doLabel = FindDoLabel(dialogType);
                 int ok = 0;
                 var harmony = new Harmony("panny.trainer.debugmenu.zh");
                 if (labelNow != null)
@@ -480,7 +479,7 @@ namespace PannyTrainer
                 }
                 active = ok > 0;
                 LoadOverride();
-                Log.Message("[PannyDebugZh] 调试操作菜单汉化已装 " + ok + "/2，词条 " + Map.Count + " 条。");
+                Log.Message("[PannyDebugZh] 调试操作菜单汉化已装 " + ok + "/2（LabelNow=" + (labelNow != null) + "，DoLabel=" + (doLabel != null) + "），词条 " + Map.Count + " 条。");
             }
             catch (Exception e)
             {
@@ -519,6 +518,25 @@ namespace PannyTrainer
             {
                 Log.Warning("[PannyDebugZh] 读取外部词条失败：" + e.Message);
             }
+        }
+
+        // DoLabel 的签名以本机实测为准：void DoLabel(string label, float columnWidth)
+        // 早期版本误写 3 参数导致只装上 1/2；这里按 2→3 参数→按名字兜底。
+        static MethodInfo FindDoLabel(Type dialogType)
+        {
+            try
+            {
+                MethodInfo m = AccessTools.Method(dialogType, "DoLabel", new[] { typeof(string), typeof(float) });
+                if (m != null) return m;
+                m = AccessTools.Method(dialogType, "DoLabel", new[] { typeof(string), typeof(float), typeof(float) });
+                if (m != null) return m;
+                foreach (MethodInfo cand in dialogType.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static))
+                {
+                    if (cand.Name == "DoLabel") return cand;
+                }
+            }
+            catch { }
+            return null;
         }
 
         static bool IsChinese()
