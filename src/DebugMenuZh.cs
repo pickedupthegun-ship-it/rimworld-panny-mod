@@ -1067,8 +1067,8 @@ namespace PannyTrainer
             { "unlimitedPower", "无限电力" },
         };
 
-        // 后缀反查用：按长度降序，优先匹配更长的原文。
-        static readonly string[] Keys;
+        // 后缀反查用：按长度降序，优先匹配更长的原文。LoadOverride 后会重建，故非 readonly。
+        static string[] Keys;
         static readonly Dictionary<string, string> Cache =
             new Dictionary<string, string>(StringComparer.Ordinal);
         static readonly Regex ThreatPoints =
