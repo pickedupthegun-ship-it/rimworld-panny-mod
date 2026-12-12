@@ -705,10 +705,13 @@ namespace PannyTrainer
                         try
                         {
                             WorkGiver_Scanner sc = g as WorkGiver_Scanner;
-                            if (sc != null && sc.MissingRequiredCapacity(p))
+                            // 本移植版返回 PawnCapacityDef（缺失的那项），不是 bool
+                            PawnCapacityDef miss = sc == null ? null : sc.MissingRequiredCapacity(p);
+                            if (miss != null)
                             {
                                 missingCap++;
-                                if (samples.Count < 6) samples.Add(g.def.defName + "[缺能力]");
+                                if (samples.Count < 6)
+                                    samples.Add(g.def.defName + "[缺" + miss.defName + "]");
                                 continue;
                             }
                             if (g.ShouldSkip(p))
