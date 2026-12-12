@@ -246,6 +246,85 @@ namespace PannyTrainer
         // 工作页、工作/战斗模式切换），只能换成一个 humanlike race 的实体。
         public const string ColonistKindDefName = "Panny_WolfeinColonist";
 
+        // ── 机械师统御（保留机械外观 + 拿到原版机械控制 UI 的唯一正解）──
+        // 原版机械的「征召 / 工作模式 / 战斗模式」全部挂在机械师的控制组上：
+        //   CompOverseerSubject.get_Overseer → relations 里的 Overseer 直系关系
+        //   Pawn_MechanitorTracker.AssignPawnControlGroup / GetControlGroup
+        // 所以只要给玩家一名机械师，并把机械编进控制组，就能在**不改外观**的前提下
+        // 完整操控它们（B118）。
+        public static Pawn EnsurePlayerMechanitor()
+        {
+            try
+            {
+                // 1) 已有机械师优先
+                foreach (Map m in Find.Maps)
+                    foreach (Pawn p in m.mapPawns.FreeColonistsSpawned)
+                    {
+                        if (p == null || p.Dead || p.mechanitor == null) continue;
+                        return p;
+                    }
+                // 2) 没有 → 挑一名成年人类殖民者改造成机械师
+                foreach (Map m in Find.Maps)
+                    foreach (Pawn p in m.mapPawns.FreeColonistsSpawned)
+                    {
+                        if (p == null || p.Dead || !p.RaceProps.Humanlike) continue;
+                        try
+                        {
+                            if (p.mechanitor == null) p.mechanitor = new Pawn_MechanitorTracker(p);
+                            p.mechanitor.Notify_ControlGroupAmountMayChanged();
+                        }
+                        catch (Exception e)
+                        {
+                            Log.Warning("[PannyMechColonist] 创建机械师追踪器失败：" + e.Message);
+                            continue;
+                        }
+                        // 补上机核（让原版 UI/带宽/说明文本行为一致）
+                        try
+                        {
+                            HediffDef link = DefDatabase<HediffDef>.GetNamedSilentFail("MechlinkImplant");
+                            if (link != null && !p.health.hediffSet.HasHediff(link))
+                                p.health.AddHediff(link);
+                        }
+                        catch { }
+                        Log.Message("[PannyMechColonist] 已把 " + p.LabelShort + " 设为机械师（统御者）。");
+                        return p;
+                    }
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] 选定机械师失败：" + e.Message);
+            }
+            return null;
+        }
+
+        // 把机械编入机械师控制组（0 号组）。返回成功数量。
+        public static int AssignMechsToMechanitor(Pawn mec, IList<Pawn> mechs)
+        {
+            if (mec == null || mec.mechanitor == null || mechs == null) return 0;
+            int n = 0;
+            foreach (Pawn mech in mechs)
+            {
+                try
+                {
+                    if (mech == null || mech.Dead) continue;
+                    // Overseer 是 relations 里的一条直系关系（IL 实证 get_Overseer）
+                    try
+                    {
+                        if (!mech.relations.DirectRelationExists(PawnRelationDefOf.Overseer, mec))
+                            mech.relations.AddDirectRelation(PawnRelationDefOf.Overseer, mec);
+                    }
+                    catch { }
+                    try { mec.mechanitor.AssignPawnControlGroup(mech, 0); n++; }
+                    catch (Exception e)
+                    {
+                        Log.Warning("[PannyMechColonist] 编组失败 " + mech.LabelShort + "：" + e.Message);
+                    }
+                }
+                catch { }
+            }
+            return n;
+        }
+
         public static Pawn ReplaceWithColonist(Pawn mech, out string reason)
         {
             reason = null;
@@ -594,6 +673,29 @@ namespace PannyTrainer
             return true;
         }
 
+        // 玩家方机械师：无视带宽上限，保证「编进来的机械一定可控」。
+        // 带宽只是平衡性限制，对训练器意义不大；不放开会出现「编不进控制组」的怪象。
+        static bool CanOverseePrefix(Pawn_MechanitorTracker __instance, ref bool __result)
+        {
+            try
+            {
+                Pawn p = __instance == null ? null : __instance.Pawn;
+                if (p != null && p.Faction == Faction.OfPlayer) { __result = true; return false; }
+            }
+            catch { }
+            return true;
+        }
+
+        static void TotalBandwidthPostfix(Pawn_MechanitorTracker __instance, ref int __result)
+        {
+            try
+            {
+                Pawn p = __instance == null ? null : __instance.Pawn;
+                if (p != null && p.Faction == Faction.OfPlayer && __result < 50) __result = 50;
+            }
+            catch { }
+        }
+
         // 已转化 → 允许征召。IL 实证 CanDraftMech 在「无统御者」时返回 false
         // （004d brfalse → 009a），而转化机械没有机械师 → 不可征召 → 用户无法
         // 指挥它作战。放行后本移植版原生的机械征召链路（PawnColumnWorker_DraftMech、
@@ -669,7 +771,7 @@ namespace PannyTrainer
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
-                int total = 9;
+                int total = 11;
 
                 Type pawnT = FindType("Verse.Pawn");
 
@@ -769,6 +871,24 @@ namespace PannyTrainer
                 {
                     harmony.Patch(cgt, prefix: new HarmonyMethod(
                         AccessTools.Method(typeof(MechColonistPatches), "CanGetThoughtPrefix")));
+                    ok++;
+                }
+
+                Type mtT = FindType("RimWorld.Pawn_MechanitorTracker");
+                MethodInfo canOver = mtT == null ? null
+                    : AccessTools.Method(mtT, "CanOverseeSubject");
+                if (canOver != null)
+                {
+                    harmony.Patch(canOver, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "CanOverseePrefix")));
+                    ok++;
+                }
+                MethodInfo tb = mtT == null ? null
+                    : AccessTools.PropertyGetter(mtT, "TotalBandwidth");
+                if (tb != null)
+                {
+                    harmony.Patch(tb, postfix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "TotalBandwidthPostfix")));
                     ok++;
                 }
 
@@ -1667,19 +1787,25 @@ namespace PannyTrainer
             foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
                 if (MechColonistUtil.IsMech(p) && !MechColonistUtil.IsMarked(p)) tmp.Add(p);
             int n = 0, f = 0, skipped = 0;
+            var done = new List<Pawn>();
             foreach (Pawn p in tmp)
             {
                 // 只转沃芬（用户需求）；别家 mod 的机械不碰——实测会引发思想系统灾难
                 if (!MechColonistUtil.IsConvertAllowedRace(p)) { skipped++; continue; }
-                // 替换式：机械 → 真正的沃芬人形殖民者
+                // 保留机械外观与战力：只转阵营+打标记，绝不改 RaceProps（B117）
                 string r;
-                if (MechColonistUtil.ReplaceWithColonist(p, out r) != null) n++;
-                else { f++; Log.Warning("[PannyMechColonist] 替换失败 " + p.LabelShort + "：" + r); }
+                if (MechColonistUtil.Convert(p, out r)) { n++; done.Add(p); }
+                else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
             }
-            Log.Message("[PannyMechColonist] 全图替换：成功 " + n + " 台，失败 " + f +
-                "，跳过非沃芬机械 " + skipped + " 台。");
-            Messages.Message("潘妮：已把 " + n + " 台沃芬机械替换为殖民者" +
-                (skipped > 0 ? "（另有 " + skipped + " 台其它种族机械未处理）" : "") + "。",
+            // 关键：编入机械师控制组，才能拿到征召/工作模式/战斗模式 UI
+            Pawn mec = MechColonistUtil.EnsurePlayerMechanitor();
+            int asg = MechColonistUtil.AssignMechsToMechanitor(mec, done);
+            Log.Message("[PannyMechColonist] 全图转化：成功 " + n + " 台，失败 " + f +
+                "，跳过非沃芬机械 " + skipped + " 台；编入控制组 " + asg +
+                " 台（机械师=" + (mec != null ? mec.LabelShort : "无") + "）。");
+            Messages.Message("潘妮：已把 " + n + " 台沃芬机械转为友军并编入控制组" +
+                (mec != null ? "（机械师：" + mec.LabelShort + "）" : "") +
+                (skipped > 0 ? "；另有 " + skipped + " 台其它种族机械未处理" : "") + "。",
                 MessageTypeDefOf.TaskCompletion, false);
         }
 
@@ -1690,6 +1816,7 @@ namespace PannyTrainer
             var tmp = new List<object>(sel.Count);
             for (int i = 0; i < sel.Count; i++) tmp.Add(sel[i]);
             int n = 0, f = 0, skipped = 0;
+            var done = new List<Pawn>();
             foreach (object o in tmp)
             {
                 Pawn p = o as Pawn;
@@ -1702,11 +1829,13 @@ namespace PannyTrainer
                     continue;
                 }
                 string r;
-                if (MechColonistUtil.ReplaceWithColonist(p, out r) != null) n++;
-                else { f++; Log.Warning("[PannyMechColonist] 替换失败 " + p.LabelShort + "：" + r); }
+                if (MechColonistUtil.Convert(p, out r)) { n++; done.Add(p); }
+                else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
             }
-            Log.Message("[PannyMechColonist] 选中替换：成功 " + n + " 台，失败 " + f +
-                "，跳过 " + skipped + " 台。");
+            Pawn mec2 = MechColonistUtil.EnsurePlayerMechanitor();
+            int asg2 = MechColonistUtil.AssignMechsToMechanitor(mec2, done);
+            Log.Message("[PannyMechColonist] 选中转化：成功 " + n + " 台，失败 " + f +
+                "，跳过 " + skipped + " 台；编入控制组 " + asg2 + " 台。");
         }
 
         // 按种类生成并转化。退化成若干个「void 无参」扁平条目，
