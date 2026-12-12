@@ -1586,6 +1586,34 @@ namespace PannyTrainer
             }
             catch (Exception e) { sb.Append("!! 审计异常：").Append(e.Message).Append('\n'); }
             sb.Append("=== 共 ").Append(total).Append(" 台机械 ===\n");
+
+            // 补充：替换出来的沃芬殖民者体检（它们不是机械，上面的循环扫不到）
+            try
+            {
+                int col = 0;
+                foreach (Map m in Find.Maps)
+                    foreach (Pawn q in m.mapPawns.AllPawnsSpawned)
+                    {
+                        if (q.def == null || q.def.defName != ColonistKindDefName) continue;
+                        col++;
+                        sb.Append("+++ ").Append(q.LabelShort)
+                          .Append(" IsColonist=").Append(q.IsColonist ? "✓" : "✗")
+                          .Append(" IsFreeColonist=").Append(q.IsFreeColonist ? "✓" : "✗")
+                          .Append(" IsPlayerControlled=").Append(q.IsPlayerControlled ? "✓" : "✗");
+                        try { sb.Append(" drafter=").Append(q.drafter != null ? "✓" : "✗"); } catch { }
+                        try { sb.Append(" work=").Append(q.workSettings != null ? "✓" : "✗"); } catch { }
+                        try { sb.Append(" skills=").Append(q.skills != null ? "✓" : "✗"); } catch { }
+                        try
+                        {
+                            var bar = Find.ColonistBar.GetColonistsInOrder();
+                            sb.Append(" 殖民者栏=").Append(bar != null && bar.Contains(q) ? "✓" : "✗");
+                        }
+                        catch { }
+                        sb.Append('\n');
+                    }
+                sb.Append("=== 共 ").Append(col).Append(" 名替换出的沃芬殖民者 ===\n");
+            }
+            catch { }
             try
             {
                 File.WriteAllText(AuditResultPath, sb.ToString(), Encoding.UTF8);
