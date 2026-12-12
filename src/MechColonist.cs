@@ -691,6 +691,7 @@ namespace PannyTrainer
         static string AuditFlagPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechAudit.txt"); } }
         static string AuditResultPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechAuditResult.txt"); } }
         static string ConvertFlagPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechConvert.txt"); } }
+        static string SaveFlagPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechSave.txt"); } }
 
         public override void LoadedGame() { reapplyPending = true; }
         public override void StartedNewGame() { reapplyPending = true; }
@@ -753,6 +754,17 @@ namespace PannyTrainer
                 {
                     auditAt = DateTime.MinValue;
                     RunAudit();
+                }
+                // 存盘旗标：另存为独立测试档（绝不动玩家存档），验证标记跨读档持久性
+                if (File.Exists(SaveFlagPath))
+                {
+                    try { File.Delete(SaveFlagPath); } catch { }
+                    try
+                    {
+                        GameDataSaveLoader.SaveGame("潘妮测试存档");
+                        Log.Message("[PannyMechColonist] 已另存测试档：潘妮测试存档");
+                    }
+                    catch (Exception e) { Log.Warning("[PannyMechColonist] 测试存盘失败：" + e); }
                 }
 
                 if (phase == 0)
