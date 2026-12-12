@@ -502,13 +502,15 @@ namespace PannyTrainer
                 if (Verse.Current.Game != null) return;
                 File.Delete(flag);
                 Log.Message("[PannyMechColonist] 主菜单读档：" + name);
-                // 必须走 LongEventHandler（与原版「继续游戏」按钮同流程）：
-                // 直接调 LoadGameFromSaveFileNow 会在 post-long-event 阶段 NRE，
-                // 游戏退回主菜单（实测 22:40）。
+                // 必须 doAsynchronously:false（主线程）——本移植版 Game.LoadGame 内部顺序：
+                //   002d set_ProgramState → 0185 set_CurrentMap（Find.MapUI 要 UIRoot_Play）。
+                // 传 true 会走 RunEventFromAnotherThread 后台线程，UIRoot 切换被推迟到
+                // 主线程下一帧，0185 处强转 UIRoot_Entry→UIRoot_Play 直接 InvalidCastException，
+                // 读档中断、退回主菜单（22:54 实测）。quickstart 同款用 false。
                 LongEventHandler.QueueLongEvent(delegate
                 {
                     SavedGameLoaderNow.LoadGameFromSaveFileNow(name);
-                }, "LoadingLongEvent", true, null);
+                }, "LoadingLongEvent", false, null);
             }
             catch (Exception e)
             {
