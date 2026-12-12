@@ -476,22 +476,70 @@ namespace PannyTrainer
             {
                 Map map = p.Map;
                 if (map == null) return "工作验证：无地图";
-                Thing plant = null;
+
+                // 优先用地图上现成的可采掘物（几乎每张图都有）
                 int scanned = 0;
                 foreach (Thing t in map.listerThings.AllThings)
                 {
-                    if (++scanned > 6000) break;
-                    if (t is Plant && t.Spawned && !t.Destroyed) { plant = t; break; }
+                    if (++scanned > 8000) break;
+                    if (t is Mineable && t.Spawned && !t.Destroyed)
+                    {
+                        map.designationManager.AddDesignation(new Designation(t, DesignationDefOf.Mine));
+                        return "工作验证：已把 " + t.def.label + " 标为开采";
+                    }
                 }
-                if (plant == null) return "工作验证：地图上没找到植物，跳过";
-                var des = new Designation(plant, DesignationDefOf.CutPlant);
-                map.designationManager.AddDesignation(des);
-                return "工作验证：已把 " + plant.def.label + " 标为砍伐，等它自己领活";
+
+                // 退路：自己在小人旁边造一堵木墙再标「拆除」，构造/拆除属 Construction
+                ThingDef wallDef = ThingDef.Named("Wall");
+                if (wallDef != null)
+                {
+                    IntVec3 c;
+                    if (CellFinder.TryFindRandomCellNear(p.Position, map, 6,
+                        delegate (IntVec3 x) { return x.Standable(map) && x.GetFirstBuilding(map) == null; },
+                        out c))
+                    {
+                        Thing w = ThingMaker.MakeThing(wallDef, ThingDefOf.WoodLog);
+                        GenSpawn.Spawn(w, c, map);
+                        map.designationManager.AddDesignation(new Designation(w, DesignationDefOf.Deconstruct));
+                        return "工作验证：已造一堵木墙标为拆除";
+                    }
+                }
+
+                // 最后退路：任意植物标砍伐
+                scanned = 0;
+                foreach (Thing t in map.listerThings.AllThings)
+                {
+                    if (++scanned > 8000) break;
+                    if (t is Plant && t.Spawned && !t.Destroyed)
+                    {
+                        map.designationManager.AddDesignation(new Designation(t, DesignationDefOf.CutPlant));
+                        return "工作验证：已把 " + t.def.label + " 标为砍伐";
+                    }
+                }
+                return "工作验证：没有可用的工作目标";
             }
             catch (Exception e)
             {
                 return "工作验证：下达指令失败 " + e.GetType().Name + ": " + e.Message;
             }
+        }
+
+        // 结构检查：这台小人的主思考树里到底有没有「工作」节点
+        // （JobGiver_Work）。没有的话，再怎么设优先级也不会去干活。
+        static bool TreeHasWorkNode(ThinkNode node, int depth)
+        {
+            if (node == null || depth > 14) return false;
+            string n = node.GetType().Name;
+            if (n.IndexOf("JobGiver", StringComparison.Ordinal) >= 0
+                && n.IndexOf("Work", StringComparison.Ordinal) >= 0) return true;
+            var sub = node as ThinkNode_Subtree;
+            if (sub != null && sub.treeDef != null && TreeHasWorkNode(sub.treeDef.thinkRoot, depth + 1))
+                return true;
+            var kids = node.subNodes;
+            if (kids != null)
+                for (int i = 0; i < kids.Count; i++)
+                    if (TreeHasWorkNode(kids[i], depth + 1)) return true;
+            return false;
         }
 
         void FinishTest()
@@ -532,6 +580,16 @@ namespace PannyTrainer
                 }
                 sb.Append("workSettings=").Append(p.workSettings != null ? "存在 ✓" : "无 ✗")
                   .Append("（启用 ").Append(act).Append(" / 禁用 ").Append(dis).Append("）\n");
+
+                try
+                {
+                    string treeName = p.def.thinkTreeMain != null ? p.def.thinkTreeMain.defName : "(无)";
+                    bool hasWork = p.def.thinkTreeMain != null
+                        && TreeHasWorkNode(p.def.thinkTreeMain.thinkRoot, 0);
+                    sb.Append("主思考树=").Append(treeName)
+                      .Append("  含工作节点=").Append(hasWork ? "是 ✓" : "否 ✗").Append('\n');
+                }
+                catch (Exception e) { sb.Append("主思考树读取失败：").Append(e.Message).Append('\n'); }
 
                 int skillCount = -1;
                 try
