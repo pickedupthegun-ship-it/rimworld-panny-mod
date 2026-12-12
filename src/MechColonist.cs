@@ -342,12 +342,23 @@ namespace PannyTrainer
             return false;
         }
 
-        // 诊断：JobGiver_Work.TryIssueJobPackage 被调用了几次（只统计已转化小人）。
-        // 为 0 说明思考树根本没走到这个节点；不为 0 说明走到了但没活可派。
+        // 诊断：JobGiver_Work.TryIssueJobPackage 调用次数与真正派出活的数量
+        // （只统计已转化小人）。调用 0 次 → 思考树没走到；调用有但派出 0 → 无可派的活。
         internal static int WorkGiverCalls;
+        internal static int WorkGiverJobsIssued;
         static void JobGiverWorkCountPrefix(Pawn __0)
         {
             try { if (MechColonistUtil.IsMarked(__0)) WorkGiverCalls++; }
+            catch { }
+        }
+
+        static void JobGiverWorkCountPostfix(Pawn __0, ref ThinkResult __result)
+        {
+            try
+            {
+                if (!MechColonistUtil.IsMarked(__0)) return;
+                if (__result.Job != null) WorkGiverJobsIssued++;
+            }
             catch { }
         }
     }
@@ -420,7 +431,9 @@ namespace PannyTrainer
                 if (jgwTry != null)
                 {
                     harmony.Patch(jgwTry, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(MechColonistPatches), "JobGiverWorkCountPrefix")));
+                        AccessTools.Method(typeof(MechColonistPatches), "JobGiverWorkCountPrefix")),
+                        postfix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "JobGiverWorkCountPostfix")));
                 }
 
                 Log.Message("[PannyMechColonist] 机械转殖民者补丁已注册 " + ok + "/" + total);
@@ -493,6 +506,7 @@ namespace PannyTrainer
             testReport = null;
             testPawn = null;
             MechColonistPatches.WorkGiverCalls = 0;
+            MechColonistPatches.WorkGiverJobsIssued = 0;
             Map map = Find.CurrentMap;
             if (map == null) { WriteTest("无当前地图，测试中止。"); EndTest(); return; }
 
@@ -532,7 +546,28 @@ namespace PannyTrainer
                 Map map = p.Map;
                 if (map == null) return "工作验证：无地图";
 
-                // 优先用地图上现成的可采掘物（几乎每张图都有）
+                // 在小人身边直接造一堵木墙并标「拆除」：保证可达、保证有效，
+                // 不依赖地图上恰好有可采掘物（quicktest 小图上的岩石常常不可达）。
+                ThingDef wallDef = ThingDef.Named("Wall");
+                if (wallDef != null && wallDef.MadeFromStuff)
+                {
+                    IntVec3 c;
+                    if (CellFinder.TryFindRandomCellNear(p.Position, map, 4,
+                        delegate (IntVec3 x)
+                        {
+                            return x.InBounds(map) && x != p.Position
+                                && x.GetEdifice(map) == null && x.Standable(map);
+                        }, out c))
+                    {
+                        Thing w = ThingMaker.MakeThing(wallDef, ThingDefOf.WoodLog);
+                        GenSpawn.Spawn(w, c, map);
+                        map.designationManager.AddDesignation(new Designation(w, DesignationDefOf.Deconstruct));
+                        return "工作验证：已在身边造木墙并标拆除（" + c + "）";
+                    }
+                    return "工作验证：身边找不到空地造墙";
+                }
+
+                // 退路：地图上现成的可采掘物
                 int scanned = 0;
                 foreach (Thing t in map.listerThings.AllThings)
                 {
@@ -541,34 +576,6 @@ namespace PannyTrainer
                     {
                         map.designationManager.AddDesignation(new Designation(t, DesignationDefOf.Mine));
                         return "工作验证：已把 " + t.def.label + " 标为开采";
-                    }
-                }
-
-                // 退路：自己在小人旁边造一堵木墙再标「拆除」，构造/拆除属 Construction
-                ThingDef wallDef = ThingDef.Named("Wall");
-                if (wallDef != null)
-                {
-                    IntVec3 c;
-                    if (CellFinder.TryFindRandomCellNear(p.Position, map, 6,
-                        delegate (IntVec3 x) { return x.Standable(map) && x.GetFirstBuilding(map) == null; },
-                        out c))
-                    {
-                        Thing w = ThingMaker.MakeThing(wallDef, ThingDefOf.WoodLog);
-                        GenSpawn.Spawn(w, c, map);
-                        map.designationManager.AddDesignation(new Designation(w, DesignationDefOf.Deconstruct));
-                        return "工作验证：已造一堵木墙标为拆除";
-                    }
-                }
-
-                // 最后退路：任意植物标砍伐
-                scanned = 0;
-                foreach (Thing t in map.listerThings.AllThings)
-                {
-                    if (++scanned > 8000) break;
-                    if (t is Plant && t.Spawned && !t.Destroyed)
-                    {
-                        map.designationManager.AddDesignation(new Designation(t, DesignationDefOf.CutPlant));
-                        return "工作验证：已把 " + t.def.label + " 标为砍伐";
                     }
                 }
                 return "工作验证：没有可用的工作目标";
@@ -668,7 +675,8 @@ namespace PannyTrainer
                         sb.Append("工作giver缓存=普通 ").Append(wn).Append(" 项 / 紧急 ").Append(we).Append(" 项")
                           .Append("  EverWork=").Append(p.workSettings.EverWork ? "是" : "否").Append('\n');
                     }
-                    sb.Append("JobGiver_Work 被调用次数=").Append(MechColonistPatches.WorkGiverCalls).Append('\n');
+                    sb.Append("JobGiver_Work 被调用次数=").Append(MechColonistPatches.WorkGiverCalls)
+                      .Append("  派出工作次数=").Append(MechColonistPatches.WorkGiverJobsIssued).Append('\n');
                 }
                 catch { }
 
