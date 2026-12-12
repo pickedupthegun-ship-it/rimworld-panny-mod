@@ -748,6 +748,46 @@ namespace PannyTrainer
                 }
                 catch (Exception e) { sb.Append("身体能力诊断失败：").Append(e.Message).Append('\n'); }
 
+                // 逐个 giver 问「这个目标你接不接」，定位是目标不被接受还是流程问题
+                try
+                {
+                    Thing tgt = null;
+                    foreach (Designation dg in p.Map.designationManager.AllDesignations)
+                    {
+                        if (dg.def == DesignationDefOf.Deconstruct && dg.target != null) { tgt = dg.target; break; }
+                    }
+                    if (tgt == null) sb.Append("目标探测：找不到已标拆除的目标\n");
+                    else
+                    {
+                        var yes = new List<string>();
+                        int asked = 0;
+                        var l2 = p.workSettings.WorkGiversInOrderNormal;
+                        for (int i = 0; i < l2.Count && asked < 400; i++)
+                        {
+                            WorkGiver_Scanner sc = l2[i] as WorkGiver_Scanner;
+                            if (sc == null) continue;
+                            asked++;
+                            try
+                            {
+                                if (sc.MissingRequiredCapacity(p) != null) continue;
+                                if (sc.ShouldSkip(p)) continue;
+                                if (sc.HasJobOnThing(p, tgt, false)) yes.Add(sc.def.defName);
+                            }
+                            catch { }
+                        }
+                        sb.Append("目标探测(").Append(tgt.def.defName).Append(")：问了 ").Append(asked)
+                          .Append(" 个 giver，接受 ").Append(yes.Count).Append(" 个")
+                          .Append(yes.Count > 0 ? "：" + string.Join(", ", yes.ToArray()) : "").Append('\n');
+                    }
+                }
+                catch (Exception e) { sb.Append("目标探测失败：").Append(e.Message).Append('\n'); }
+
+                try
+                {
+                    sb.Append("45 秒后任务=").Append(JobLabel(p)).Append('\n');
+                }
+                catch { }
+
                 try
                 {
                     string treeName = p.RaceProps.thinkTreeMain != null
@@ -804,7 +844,6 @@ namespace PannyTrainer
                 catch (Exception e) { sb.Append("[对照] 读取失败：").Append(e.Message).Append('\n'); }
 
                 sb.Append("转化瞬间任务=").Append(testJobAtStart ?? "?").Append('\n');
-                sb.Append("45 秒后任务=").Append(JobLabel(p)).Append('\n');
                 {
                     string jd = (p.CurJob != null && p.CurJob.def != null) ? p.CurJob.def.defName : null;
                     bool work = jd != null && (jd == "CutPlant" || jd == "Harvest" || jd == "Haul"
