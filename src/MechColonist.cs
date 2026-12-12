@@ -280,15 +280,13 @@ namespace PannyTrainer
         }
 
         // 已转化 → 不挂机械能量需求（不耗电、不自毁）。Pawn_NeedsTracker.pawn 是 private。
-        // 已转化 → 不挂这些「机械单位专用」需求。已转化小人身体仍是机械体
-        // （RaceProps.IsMechanoid 为真），各 mod 会照给机械单位加供电/冷却类需求，
-        // 而殖民者没有对应的补给途径，这类需求只会一路掉到底。
-        // 只屏蔽明确的机械电力类，不动 Vanilla 的情绪/娱乐等正常人形需求。
+        // 已转化 → 不挂这些「机械单位专用」需求。
+        // 实测对照：普通人类殖民者身上也有 Nivarian_IcyCore / NiraEnergy / NiraCoolant
+        // （涅瓦莲的补丁给所有人形都塞），所以那三项**不能**屏蔽，否则反而不「一模一样」。
+        // 只有原版 MechEnergy 是真正的机械专属（耗尽会停机/自毁，殖民者没有补给途径）。
         static readonly string[] MechOnlyNeeds =
         {
             "MechEnergy",              // 原版机械能量（耗尽会自毁）
-            "Nivarian_NiraEnergy",     // 涅瓦莲机械单位：能量（fallPerDay 10）
-            "Nivarian_NiraCoolant",    // 涅瓦莲机械单位：冷却液（fallPerDay 5）
         };
 
         public static bool IsMechOnlyNeed(NeedDef nd)
@@ -390,6 +388,7 @@ namespace PannyTrainer
         Pawn testPawn;
         string testReport;
         string testJobAtStart;
+        string testWorkOrder;      // 为验证「真能干活」而下达的采集指令说明
 
         // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729）。
         public MechColonistComponent(Game g) { }
@@ -461,8 +460,38 @@ namespace PannyTrainer
             testReport = "kind=" + kind.defName + "（默认派系生成）转化回执=" + (r ?? "OK") + "\n";
             try { Find.TickManager.CurTimeSpeed = TimeSpeed.Normal; }
             catch (Exception e) { testReport += "解除暂停失败：" + e.Message + "\n"; }
-            recheckAt = DateTime.Now.AddSeconds(30);
-            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，30 秒后复查。");
+
+            // 真实工作验证：在地图上找一棵植物并标记「砍伐」，看这台机械殖民者会不会
+            // 自己领活去干。这是「能工作」最硬的证据（比只看工作优先级可靠）。
+            testWorkOrder = TryOrderWork(p);
+            testReport += testWorkOrder + "\n";
+
+            recheckAt = DateTime.Now.AddSeconds(45);
+            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，45 秒后复查。");
+        }
+
+        static string TryOrderWork(Pawn p)
+        {
+            try
+            {
+                Map map = p.Map;
+                if (map == null) return "工作验证：无地图";
+                Thing plant = null;
+                int scanned = 0;
+                foreach (Thing t in map.listerThings.AllThings)
+                {
+                    if (++scanned > 6000) break;
+                    if (t is Plant && t.Spawned && !t.Destroyed) { plant = t; break; }
+                }
+                if (plant == null) return "工作验证：地图上没找到植物，跳过";
+                var des = new Designation(plant, DesignationDefOf.CutPlant);
+                map.designationManager.AddDesignation(des);
+                return "工作验证：已把 " + plant.def.label + " 标为砍伐，等它自己领活";
+            }
+            catch (Exception e)
+            {
+                return "工作验证：下达指令失败 " + e.GetType().Name + ": " + e.Message;
+            }
         }
 
         void FinishTest()
@@ -550,7 +579,14 @@ namespace PannyTrainer
                 catch (Exception e) { sb.Append("[对照] 读取失败：").Append(e.Message).Append('\n'); }
 
                 sb.Append("转化瞬间任务=").Append(testJobAtStart ?? "?").Append('\n');
-                sb.Append("30 秒后任务=").Append(JobLabel(p)).Append('\n');
+                sb.Append("45 秒后任务=").Append(JobLabel(p)).Append('\n');
+                {
+                    string jd = (p.CurJob != null && p.CurJob.def != null) ? p.CurJob.def.defName : null;
+                    bool work = jd != null && (jd == "CutPlant" || jd == "Harvest" || jd == "Haul"
+                        || jd == "Mine" || jd.StartsWith("Clean") || jd.StartsWith("DoBill")
+                        || jd == "Sow" || jd == "Repair");
+                    sb.Append("领到实际工作=").Append(work ? "是 ✓（" + jd + "）" : "否（仍在闲逛）").Append('\n');
+                }
                 try { sb.Append("玩家控制判定=").Append(p.IsPlayerControlled ? "是 ✓" : "否 ✗").Append('\n'); } catch { }
                 try
                 {
