@@ -104,21 +104,32 @@ namespace PannyTrainer
                 clone.mechEnabledWorkTypes =
                     new List<WorkTypeDef>(DefDatabase<WorkTypeDef>.AllDefsListForReading);
 
-                // 换成普通殖民者的思考树。Mechanoid 树里的 JobGiver_Work 挂在
-                // ThinkNode_ConditionalWorkMode 之下，而该条件要求「有机械师统御者」；
-                // 实测即便放行到 Work 模式、身体能力全 1、290 条 giver 里 144 条可用，
-                // 仍然派不出任何活（JobGiver_Work 调用 2 次、派出 0 次）。
-                // 直接用 Humanlike 树才是「和普通殖民者一模一样」。
+                // 思考树按「是否战斗型」分流（12-12 用户实测 bug 修复）：
+                // - 战斗型机械（存在 combatPower>0 的 PawnKind 用它当 race，如沃芬军用/
+                //   狙击/盾卫）：保留原 Mechanoid 树。它的自动作战 JobGiver_AIFightEnemies
+                //   挂在 Mechanoid 树的玩家机械分支下，换成 Humanlike 树会把作战 AI 杀掉
+                //   （用户报「转换后无法作战」正是这个）。干活靠 WorkMode 放行补丁走通。
+                // - 非战斗型（民用/无人机）：换 Humanlike 树，和普通殖民者完全一致。
+                bool combat = false;
                 try
                 {
-                    ThinkTreeDef main = DefDatabase<ThinkTreeDef>.GetNamedSilentFail("Humanlike");
-                    ThinkTreeDef cons = DefDatabase<ThinkTreeDef>.GetNamedSilentFail("HumanlikeConstant");
-                    if (main != null) clone.thinkTreeMain = main;
-                    if (cons != null) clone.thinkTreeConstant = cons;
+                    foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
+                        if (k.race == def && k.combatPower > 0f) { combat = true; break; }
                 }
-                catch (Exception e)
+                catch { }
+                if (!combat)
                 {
-                    Log.Warning("[PannyMechColonist] 切换思考树失败：" + e.Message);
+                    try
+                    {
+                        ThinkTreeDef main = DefDatabase<ThinkTreeDef>.GetNamedSilentFail("Humanlike");
+                        ThinkTreeDef cons = DefDatabase<ThinkTreeDef>.GetNamedSilentFail("HumanlikeConstant");
+                        if (main != null) clone.thinkTreeMain = main;
+                        if (cons != null) clone.thinkTreeConstant = cons;
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Warning("[PannyMechColonist] 切换思考树失败：" + e.Message);
+                    }
                 }
                 cloneByDef[def] = clone;
                 Log.Message("[PannyMechColonist] 已为人形克隆准备 race：" + def.defName);
@@ -577,6 +588,8 @@ namespace PannyTrainer
         readonly List<int> mutedPrios = new List<int>();
         string sawWorkJob;                 // 期间观察到的工作类任务（有就是硬证据）
         string testWorkOrder;      // 为验证「真能干活」而下达的采集指令说明
+        string sawCombatJob;               // 期间观察到的攻击类任务（战斗能力证据）
+        Pawn testEnemy;
 
         // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729）。
         public MechColonistComponent(Game g) { }
@@ -672,8 +685,9 @@ namespace PannyTrainer
             foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
             {
                 if (k.race == null || k.race.race == null || !k.race.race.IsMechanoid) continue;
-                if (k.defName.StartsWith("Wolfein_Mechanoid")) { kind = k; break; }
-                if (kind == null) kind = k;
+                // 用户实测场景是「基础型军用机械体」——优先复现它（战斗型）
+                if (k.defName == "Wolfein_Mechanoid_MilitaryA") { kind = k; break; }
+                if (kind == null && k.defName.StartsWith("Wolfein_Mechanoid")) kind = k;
             }
             if (kind == null) { WriteTest("找不到机械 PawnKindDef。"); EndTest(); return; }
 
@@ -695,7 +709,9 @@ namespace PannyTrainer
             testReport += testWorkOrder + "\n";
             testReport += TryBuildDebugMenu() + "\n";
             sawWorkJob = null;
+            sawCombatJob = null;
             MuteOthers();
+            SpawnTestEnemy(p);
 
             recheckAt = DateTime.Now.AddSeconds(90);
             hardDeadline = DateTime.Now.AddSeconds(400);
@@ -723,6 +739,9 @@ namespace PannyTrainer
                     || j.StartsWith("Clean") || j.StartsWith("DoBill") || j == "Sow"
                     || j == "Repair" || j == "Deconstruct" || j.StartsWith("Construct"))
                     sawWorkJob = j;
+                if (j.IndexOf("Attack", StringComparison.Ordinal) >= 0
+                    || j == "Berserk" || j.StartsWith("HuntPlayer"))
+                    sawCombatJob = j;
             }
             catch { }
         }
@@ -774,6 +793,30 @@ namespace PannyTrainer
         // 之前返回 IEnumerable<DebugActionNode> 的 [DebugAction] 会让
         // Dialog_Debug 构造时抛异常 → 整页登记失败 → 玩家点按钮毫无反应，
         // 这里就是那道回归测试。
+        // 战斗验证：在小人东边 8~12 格放一台敌对沃芬武装无人机，
+        // 若它进入攻击类任务（含 Attack 的 JobDef / JobDriver_Attack*）即证明作战 AI 存活。
+        void SpawnTestEnemy(Pawn p)
+        {
+            try
+            {
+                if (p.Map == null) return;
+                PawnKindDef enemyKind = DefDatabase<PawnKindDef>.GetNamedSilentFail("Wolfein_Mechanoid_DroneArmed");
+                if (enemyKind == null) return;
+                Pawn e = PawnGenerator.GeneratePawn(new PawnGenerationRequest(enemyKind));
+                IntVec3 ec;
+                CellFinder.TryFindRandomCellNear(p.Position + new IntVec3(10, 0, 0), p.Map, 3,
+                    delegate (IntVec3 x) { return x.InBounds(p.Map) && x.Standable(p.Map) && x.GetEdifice(p.Map) == null; },
+                    out ec);
+                if (!ec.InBounds(p.Map)) return;
+                GenSpawn.Spawn(e, ec, p.Map);
+                testEnemy = e;
+            }
+            catch (Exception ex)
+            {
+                testReport += "敌方测试单位生成失败：" + ex.Message + "\n";
+            }
+        }
+
         static string TryBuildDebugMenu()
         {
             try
@@ -1038,6 +1081,27 @@ namespace PannyTrainer
                     sb.Append("90 秒后任务=").Append(JobLabel(p)).Append('\n');
                 sb.Append("期间观察到的工作任务=").Append(
                     string.IsNullOrEmpty(sawWorkJob) ? "无" : sawWorkJob + " ✓").Append('\n');
+                sb.Append("期间观察到的攻击任务=").Append(
+                    string.IsNullOrEmpty(sawCombatJob) ? "无" : sawCombatJob + " ✓").Append('\n');
+                try
+                {
+                    Type mu = AccessTools.TypeByName("MechanitorUtility");
+                    MethodInfo cdm = mu == null ? null : AccessTools.Method(mu, "CanDraftMech");
+                    if (cdm != null)
+                    {
+                        object r = cdm.Invoke(null, new object[] { p });
+                        PropertyInfo ap = r == null ? null : r.GetType().GetProperty("Accepted");
+                        bool acc = ap != null && (bool)ap.GetValue(r, null);
+                        sb.Append("可征召=").Append(acc ? "是 ✓" : "否 ✗").Append('\n');
+                    }
+                }
+                catch { }
+                try
+                {
+                    var bar = Find.ColonistBar.GetColonistsInOrder();
+                    sb.Append("在殖民者栏=").Append(bar != null && bar.Contains(p) ? "是 ✓" : "否 ✗").Append('\n');
+                }
+                catch { }
                 }
                 catch { }
 
@@ -1135,6 +1199,8 @@ namespace PannyTrainer
         {
             phase = 0;
             testPawn = null;
+            try { if (testEnemy != null && !testEnemy.Dead) testEnemy.Kill(null); } catch { }
+            testEnemy = null;
             MuteRestore();
             try { if (File.Exists(FlagPath)) File.Delete(FlagPath); } catch { }
         }
