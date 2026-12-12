@@ -149,6 +149,19 @@ namespace PannyTrainer
             return cloneByDef.TryGetValue(def, out rp);
         }
 
+        public static bool HasClone(ThingDef def)
+        {
+            return def != null && cloneByDef.ContainsKey(def);
+        }
+
+        public static string CloneKeySummary()
+        {
+            if (cloneByDef.Count == 0) return "(空)";
+            var ks = new List<string>();
+            foreach (ThingDef d in cloneByDef.Keys) ks.Add(d.defName);
+            return string.Join(",", ks.ToArray());
+        }
+
         /// 读档/刷新：为所有已转化小人重建 race 克隆（克隆表是内存态，不随存档走）。
         public static int ReapplyForLoadedPawns()
         {
@@ -472,6 +485,29 @@ namespace PannyTrainer
             return null;
         }
 
+        static DateTime lastLoadTry;
+        static void MainMenuLoadPostfix()
+        {
+            try
+            {
+                string flag = Path.Combine(UnityEngine.Application.persistentDataPath,
+                    "PannyTrainer_LoadSave.txt");
+                if (!File.Exists(flag)) return;
+                if ((DateTime.Now - lastLoadTry).TotalSeconds < 10) return;
+                lastLoadTry = DateTime.Now;
+                string name = (File.ReadAllText(flag) ?? "").Trim();
+                if (name.Length == 0) { File.Delete(flag); return; }
+                if (Find.GameInfo != null) return;   // 已在局内，等它退出再触发
+                File.Delete(flag);
+                Log.Message("[PannyMechColonist] 主菜单读档：" + name);
+                SavedGameLoaderNow.LoadGameFromSaveFileNow(name);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] 主菜单读档失败：" + e.Message);
+            }
+        }
+
         static MechColonistBoot()
         {
             try
@@ -581,6 +617,19 @@ namespace PannyTrainer
                 }
 
                 Log.Message("[PannyMechColonist] 机械转殖民者补丁已注册 " + ok + "/" + total);
+
+                // 主菜单自动读档（本移植版合成键鼠无效，点不了「继续游戏」按钮）：
+                // 往 persistentDataPath 写 PannyTrainer_LoadSave.txt（内容=存档文件名，
+                // 不带 .rws 后缀）→ Root_Entry.Update 里同步加载。
+                Type entryT = FindType("Verse.Root_Entry");
+                MethodInfo entryUpd = entryT == null ? null
+                    : AccessTools.Method(entryT, "Update");
+                if (entryUpd != null)
+                {
+                    harmony.Patch(entryUpd, postfix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistBoot), "MainMenuLoadPostfix")));
+                    Log.Message("[PannyMechColonist] 主菜单读档旗标已启用。");
+                }
             }
             catch (Exception e)
             {
@@ -612,11 +661,17 @@ namespace PannyTrainer
         Pawn testEnemy;
 
         // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729）。
-        public MechColonistComponent(Game g) { }
+        // 构造即置 reapplyPending：不管组件是 FinalizeInit postfix 新加的、还是从存档
+        // 反序列化回来的，首个 OnGUI 一定重建克隆——并且**0 台也打日志**，
+        // 让「没跑」和「跑了没找到」可区分（用户存档读档后无任何重建日志 = 静默失败）。
+        public MechColonistComponent(Game g) { reapplyPending = true; }
 
         static string BaseDir { get { return UnityEngine.Application.persistentDataPath; } }
         static string FlagPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechTest.txt"); } }
         static string ResultPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechTestResult.txt"); } }
+        static string AuditFlagPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechAudit.txt"); } }
+        static string AuditResultPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechAuditResult.txt"); } }
+        static string ConvertFlagPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechConvert.txt"); } }
 
         public override void LoadedGame() { reapplyPending = true; }
         public override void StartedNewGame() { reapplyPending = true; }
@@ -631,13 +686,27 @@ namespace PannyTrainer
                 {
                     reapplyPending = false;
                     int n = MechColonistUtil.ReapplyForLoadedPawns();
-                    if (n > 0)
-                        Log.Message("[PannyMechColonist] 已为 " + n + " 台已转化机械重建 race 克隆。");
+                    Log.Message("[PannyMechColonist] 读档重建检查：发现已转化机械 " + n + " 台，克隆表=" +
+                        MechColonistUtil.CloneKeySummary());
                 }
 
                 DateTime now = DateTime.Now;
                 if ((now - lastScan).TotalSeconds < 2.0) return;
                 lastScan = now;
+
+                // 转化旗标：对全图机械跑一次转化（用户实验存档：3 台未转化的）
+                if (File.Exists(ConvertFlagPath))
+                {
+                    try { File.Delete(ConvertFlagPath); } catch { }
+                    Log.Message("[PannyMechColonist] 收到转化旗标，执行全图转化……");
+                    DebugActionsMechColonist.ConvertAllMechs();
+                }
+                // 审计旗标：全量体检写结果文件
+                if (File.Exists(AuditFlagPath))
+                {
+                    try { File.Delete(AuditFlagPath); } catch { }
+                    RunAudit();
+                }
 
                 if (phase == 0)
                 {
@@ -1236,6 +1305,94 @@ namespace PannyTrainer
         {
             try { File.WriteAllText(ResultPath, text, Encoding.UTF8); }
             catch (Exception e) { Log.Warning("[PannyMechColonist] 写结果失败：" + e.Message); }
+        }
+
+        // ── 全量体检：用户实验存档里 6 台沃芬机械（3 称已转化 / 3 未转化）逐台核对 ──
+        void RunAudit()
+        {
+            var sb = new StringBuilder();
+            sb.Append("=== 机械审计 ").Append(DateTime.Now.ToString("HH:mm:ss")).Append(" ===\n");
+            sb.Append("克隆表=").Append(MechColonistUtil.CloneKeySummary()).Append('\n');
+            try { sb.Append("存档地图数=").Append(Find.Maps.Count).Append('\n'); }
+            catch { }
+            int total = 0;
+            try
+            {
+                foreach (Map m in Find.Maps)
+                {
+                    foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
+                    {
+                        try
+                        {
+                            if (p.def == null || p.def.race == null || !p.def.race.IsMechanoid) continue;
+                            total++;
+                            bool marked = MechColonistUtil.IsMarked(p);
+                            bool hasClone = MechColonistUtil.HasClone(p.def);
+                            sb.Append("--- [").Append(m.name).Append("] ").Append(p.Label)
+                              .Append(" (").Append(p.def.defName).Append(") ---\n");
+                            sb.Append("  派系=").Append(p.Faction == null ? "null" : p.Faction.Name)
+                              .Append(p.Faction == Faction.OfPlayer ? "(玩家✓)" : "").Append('\n');
+                            sb.Append("  标记Hediff=").Append(marked ? "有✓" : "无✗")
+                              .Append("  克隆存在=").Append(hasClone ? "有✓" : "无✗")
+                              .Append("  实际intelligence=").Append(p.RaceProps.intelligence)
+                              .Append("  RaceProps是def原件=").Append(
+                                  ReferenceEquals(p.RaceProps, p.def.race) ? "是(克隆未生效✗)" : "否(克隆生效✓)").Append('\n');
+                            sb.Append("  IsColonist=").Append(p.IsColonist ? "✓" : "✗")
+                              .Append(" IsFreeColonist=").Append(p.IsFreeColonist ? "✓" : "✗")
+                              .Append(" IsColonyMech=").Append(p.IsColonyMech ? "✓" : "✗")
+                              .Append(" IsColonyMechPlayerControlled=").Append(p.IsColonyMechPlayerControlled ? "✓" : "✗")
+                              .Append(" IsPlayerControlled=").Append(p.IsPlayerControlled ? "✓" : "✗").Append('\n');
+                            try
+                            {
+                                sb.Append("  draft组件=").Append(p.drafter == null ? "无✗" : "有✓")
+                                  .Append(p.drafter != null && p.drafter.Drafted ? "(已征召)" : "");
+                            }
+                            catch { }
+                            try
+                            {
+                                sb.Append("  workSettings=").Append(p.workSettings == null ? "无✗" : "有✓")
+                                  .Append("  skills=").Append(p.skills == null ? "无✗" : "有✓").Append('\n');
+                            }
+                            catch { sb.Append('\n'); }
+                            try
+                            {
+                                var bar = Find.ColonistBar.GetColonistsInOrder();
+                                sb.Append("  在殖民者栏=").Append(bar != null && bar.Contains(p) ? "是✓" : "否✗");
+                            }
+                            catch { }
+                            try
+                            {
+                                bool sel = false;
+                                Find.Selector.Select(p, false, false);
+                                sel = Find.Selector.IsSelected(p);
+                                if (sel) Find.Selector.Deselect(p);
+                                sb.Append("  可被选中=").Append(sel ? "是✓" : "否✗");
+                            }
+                            catch (Exception ex) { sb.Append("  可被选中=异常:").Append(ex.GetType().Name); }
+                            sb.Append('\n');
+                            try
+                            {
+                                sb.Append("  任务=").Append(JobLabel(p))
+                                  .Append("  心智=").Append(p.MentalStateDef != null ? p.MentalStateDef.defName : "无")
+                                  .Append('\n');
+                            }
+                            catch { }
+                        }
+                        catch (Exception e)
+                        {
+                            sb.Append("  !! 单台审计异常：").Append(e.Message).Append('\n');
+                        }
+                    }
+                }
+            }
+            catch (Exception e) { sb.Append("!! 审计异常：").Append(e.Message).Append('\n'); }
+            sb.Append("=== 共 ").Append(total).Append(" 台机械 ===\n");
+            try
+            {
+                File.WriteAllText(AuditResultPath, sb.ToString(), Encoding.UTF8);
+                Log.Message("[PannyMechColonist] 审计完成，共 " + total + " 台 → PannyTrainer_MechAuditResult.txt");
+            }
+            catch (Exception e) { Log.Warning("[PannyMechColonist] 写审计失败：" + e.Message); }
         }
 
         static string JobLabel(Pawn p)
