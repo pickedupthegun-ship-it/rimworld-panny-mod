@@ -524,22 +524,45 @@ namespace PannyTrainer
             }
         }
 
-        // 结构检查：这台小人的主思考树里到底有没有「工作」节点
-        // （JobGiver_Work）。没有的话，再怎么设优先级也不会去干活。
+        // 结构检查：某棵思考树里到底有没有「工作」节点（JobGiver_Work）。
+        // 没有的话，再怎么设工作优先级也不会去干活。
+        // 注意本移植版：thinkTreeMain 挂在 RaceProperties 上（不是 ThingDef），
+        // ThinkNode_Subtree.treeDef 是 private 字段。
+        static FieldInfo subtreeDefField;
         static bool TreeHasWorkNode(ThinkNode node, int depth)
         {
-            if (node == null || depth > 14) return false;
+            if (node == null || depth > 16) return false;
             string n = node.GetType().Name;
             if (n.IndexOf("JobGiver", StringComparison.Ordinal) >= 0
                 && n.IndexOf("Work", StringComparison.Ordinal) >= 0) return true;
             var sub = node as ThinkNode_Subtree;
-            if (sub != null && sub.treeDef != null && TreeHasWorkNode(sub.treeDef.thinkRoot, depth + 1))
-                return true;
+            if (sub != null)
+            {
+                try
+                {
+                    if (subtreeDefField == null)
+                        subtreeDefField = AccessTools.Field(typeof(ThinkNode_Subtree), "treeDef");
+                    var td = subtreeDefField == null ? null : subtreeDefField.GetValue(sub) as ThinkTreeDef;
+                    if (td != null && TreeHasWorkNode(td.thinkRoot, depth + 1)) return true;
+                }
+                catch { }
+            }
             var kids = node.subNodes;
             if (kids != null)
                 for (int i = 0; i < kids.Count; i++)
                     if (TreeHasWorkNode(kids[i], depth + 1)) return true;
             return false;
+        }
+
+        static string TreeReport(string treeDefName)
+        {
+            try
+            {
+                ThinkTreeDef td = DefDatabase<ThinkTreeDef>.GetNamedSilentFail(treeDefName);
+                if (td == null) return treeDefName + "=(不存在)";
+                return treeDefName + (TreeHasWorkNode(td.thinkRoot, 0) ? "(有工作节点)" : "(无工作节点)");
+            }
+            catch { return treeDefName + "=(读取失败)"; }
         }
 
         void FinishTest()
@@ -583,11 +606,11 @@ namespace PannyTrainer
 
                 try
                 {
-                    string treeName = p.def.thinkTreeMain != null ? p.def.thinkTreeMain.defName : "(无)";
-                    bool hasWork = p.def.thinkTreeMain != null
-                        && TreeHasWorkNode(p.def.thinkTreeMain.thinkRoot, 0);
-                    sb.Append("主思考树=").Append(treeName)
-                      .Append("  含工作节点=").Append(hasWork ? "是 ✓" : "否 ✗").Append('\n');
+                    string treeName = p.RaceProps.thinkTreeMain != null
+                        ? p.RaceProps.thinkTreeMain.defName : "(无)";
+                    sb.Append("主思考树=").Append(TreeReport(treeName)).Append('\n');
+                    sb.Append("对比树：").Append(TreeReport("Humanlike"))
+                      .Append("  ").Append(TreeReport("Mechanoid")).Append('\n');
                 }
                 catch (Exception e) { sb.Append("主思考树读取失败：").Append(e.Message).Append('\n'); }
 
