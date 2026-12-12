@@ -1328,7 +1328,7 @@ namespace PannyTrainer
                             total++;
                             bool marked = MechColonistUtil.IsMarked(p);
                             bool hasClone = MechColonistUtil.HasClone(p.def);
-                            sb.Append("--- [地图").Append(m.Identifier).Append("] ").Append(p.Label)
+                            sb.Append("--- [地图").Append(m.uniqueID).Append("] ").Append(p.Label)
                               .Append(" (").Append(p.def.defName).Append(") ---\n");
                             sb.Append("  派系=").Append(p.Faction == null ? "null" : p.Faction.Name)
                               .Append(p.Faction == Faction.OfPlayer ? "(玩家✓)" : "").Append('\n');
