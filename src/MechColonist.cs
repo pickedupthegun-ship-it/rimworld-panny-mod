@@ -129,13 +129,34 @@ namespace PannyTrainer
             {
                 foreach (Map m in Find.Maps)
                     foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
-                        if (IsMarked(p)) { CloneFor(p.def); n++; }
+                        if (IsMarked(p)) { CloneFor(p.def); StripMechOnlyNeeds(p); n++; }
             }
             catch (Exception e)
             {
                 Log.Warning("[PannyMechColonist] 重建 race 克隆失败：" + e.Message);
             }
             return n;
+        }
+
+        // 有些 mod 不走 Pawn_NeedsTracker.ShouldHaveNeed，而是直接往需求表里塞
+        // （涅瓦莲就是给「机械单位」塞能量/冷却液需求）。这里直接摘掉那几个。
+        static FieldInfo needsListField;
+        public static void StripMechOnlyNeeds(Pawn p)
+        {
+            try
+            {
+                if (p == null || p.needs == null) return;
+                if (needsListField == null)
+                    needsListField = AccessTools.Field(typeof(Pawn_NeedsTracker), "needs");
+                if (needsListField == null) return;
+                var list = needsListField.GetValue(p.needs) as List<Need>;
+                if (list == null) return;
+                int removed = list.RemoveAll(delegate (Need n)
+                { return n != null && MechColonistPatches.IsMechOnlyNeed(n.def); });
+                if (removed > 0)
+                    Log.Message("[PannyMechColonist] " + p.LabelShort + " 已摘除 " + removed + " 项机械专用需求。");
+            }
+            catch { }
         }
 
         public static bool IsMech(Pawn p)
@@ -198,6 +219,8 @@ namespace PannyTrainer
 
                 // ── 5. 需求：intelligence 变了，让它按新人形身份重算需求表
                 try { if (p.needs != null) p.needs.AddOrRemoveNeedsAsAppropriate(); } catch { }
+                // 再把各 mod 按「机械单位」身份塞进来的供电/冷却需求摘掉
+                StripMechOnlyNeeds(p);
 
                 // ── 6. 名字
                 TryGiveHumanName(p);
@@ -257,6 +280,26 @@ namespace PannyTrainer
         }
 
         // 已转化 → 不挂机械能量需求（不耗电、不自毁）。Pawn_NeedsTracker.pawn 是 private。
+        // 已转化 → 不挂这些「机械单位专用」需求。已转化小人身体仍是机械体
+        // （RaceProps.IsMechanoid 为真），各 mod 会照给机械单位加供电/冷却类需求，
+        // 而殖民者没有对应的补给途径，这类需求只会一路掉到底。
+        // 只屏蔽明确的机械电力类，不动 Vanilla 的情绪/娱乐等正常人形需求。
+        static readonly string[] MechOnlyNeeds =
+        {
+            "MechEnergy",              // 原版机械能量（耗尽会自毁）
+            "Nivarian_NiraEnergy",     // 涅瓦莲机械单位：能量（fallPerDay 10）
+            "Nivarian_NiraCoolant",    // 涅瓦莲机械单位：冷却液（fallPerDay 5）
+        };
+
+        public static bool IsMechOnlyNeed(NeedDef nd)
+        {
+            if (nd == null) return false;
+            string dn = nd.defName;
+            for (int i = 0; i < MechOnlyNeeds.Length; i++)
+                if (MechOnlyNeeds[i] == dn) return true;
+            return false;
+        }
+
         static FieldInfo trackerPawnField;
         static Pawn TrackerPawn(Pawn_NeedsTracker t)
         {
@@ -271,8 +314,7 @@ namespace PannyTrainer
 
         static bool ShouldHaveNeedPrefix(Pawn_NeedsTracker __instance, NeedDef __0, ref bool __result)
         {
-            if (__0 != null && __0.defName == "MechEnergy"
-                && MechColonistUtil.IsMarked(TrackerPawn(__instance)))
+            if (IsMechOnlyNeed(__0) && MechColonistUtil.IsMarked(TrackerPawn(__instance)))
             { __result = false; return false; }
             return true;
         }
@@ -484,6 +526,28 @@ namespace PannyTrainer
                     sb.Append("需求=").Append(nd.Count == 0 ? "(无)" : string.Join(", ", nd.ToArray())).Append('\n');
                 }
                 catch { }
+
+                // 对照：拿一个「土生土长」的普通殖民者比需求表，判断多出来的需求是不是
+                // 我改 Humanlike 造成的（对照组也有 → 属本整合包常态，无需处理）。
+                try
+                {
+                    Pawn ctrl = null;
+                    foreach (Pawn q in p.Map.mapPawns.FreeColonistsSpawned)
+                        if (q != p && !MechColonistUtil.IsMarked(q) && q.RaceProps != null
+                            && q.RaceProps.intelligence == Intelligence.Humanlike)
+                        { ctrl = q; break; }
+                    if (ctrl != null)
+                    {
+                        var cd = new List<string>();
+                        if (ctrl.needs != null && ctrl.needs.AllNeeds != null)
+                            foreach (Need n in ctrl.needs.AllNeeds) cd.Add(n.def.defName);
+                        sb.Append("[对照] ").Append(ctrl.LabelShort).Append(" (")
+                          .Append(ctrl.def.defName).Append(") 需求=")
+                          .Append(cd.Count == 0 ? "(无)" : string.Join(", ", cd.ToArray())).Append('\n');
+                    }
+                    else sb.Append("[对照] 地图上没有可比的普通殖民者\n");
+                }
+                catch (Exception e) { sb.Append("[对照] 读取失败：").Append(e.Message).Append('\n'); }
 
                 sb.Append("转化瞬间任务=").Append(testJobAtStart ?? "?").Append('\n');
                 sb.Append("30 秒后任务=").Append(JobLabel(p)).Append('\n');
