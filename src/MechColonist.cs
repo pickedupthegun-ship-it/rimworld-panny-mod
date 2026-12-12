@@ -650,6 +650,9 @@ namespace PannyTrainer
     public class MechColonistComponent : GameComponent
     {
         bool reapplyPending;
+        DateTime reapplyUntil;
+        DateTime lastReapply;
+        DateTime auditAt;
         int phase;                       // 0=空闲 1=等复查
         DateTime recheckAt;
         DateTime hardDeadline;
@@ -690,19 +693,40 @@ namespace PannyTrainer
         {
             try
             {
-                if (reapplyPending)
-                {
-                    reapplyPending = false;
-                    int n = MechColonistUtil.ReapplyForLoadedPawns();
-                    int mapN = 0;
-                    try { mapN = Find.Maps.Count; } catch { }
-                    Log.Message("[PannyMechColonist] 读档重建检查：地图 " + mapN + " 张，已转化机械 " + n +
-                        " 台，克隆表=" + MechColonistUtil.CloneKeySummary());
-                }
-
                 DateTime now = DateTime.Now;
                 if ((now - lastScan).TotalSeconds < 2.0) return;
                 lastScan = now;
+
+                // 时序坑（12-12 22:47 实锤）：FinalizeInit 刚结束时跑一次重建，那一刻
+                // mapPawns 可能还没注册完小人（审计连 6 台机械都看不到）→「已转化 0 台」
+                // 是假结果 → 克隆没建 → 读档后无法操控。改为进局后 120 秒内每 10 秒
+                // 幂等重跑重建，并输出 地图/小人/机械/已转化 四级计数便于定位。
+                if (reapplyPending)
+                {
+                    reapplyPending = false;
+                    reapplyUntil = now.AddSeconds(120);
+                    lastReapply = DateTime.MinValue;
+                }
+                if (reapplyUntil > now && (now - lastReapply).TotalSeconds >= 10.0)
+                {
+                    lastReapply = now;
+                    int n = MechColonistUtil.ReapplyForLoadedPawns();
+                    int mapN = 0, mechN = 0, pawnN = 0;
+                    try
+                    {
+                        mapN = Find.Maps.Count;
+                        foreach (Map m in Find.Maps)
+                            foreach (Pawn q in m.mapPawns.AllPawnsSpawned)
+                            {
+                                pawnN++;
+                                if (q.def != null && q.def.race != null && q.def.race.IsMechanoid) mechN++;
+                            }
+                    }
+                    catch { }
+                    Log.Message("[PannyMechColonist] 重建轮询：地图 " + mapN + "、小人 " + pawnN +
+                        "、机械 " + mechN + "、已转化 " + n + "，克隆表=" +
+                        MechColonistUtil.CloneKeySummary());
+                }
 
                 // 转化旗标：对全图机械跑一次转化（用户实验存档：3 台未转化的）
                 if (File.Exists(ConvertFlagPath))
@@ -711,10 +735,15 @@ namespace PannyTrainer
                     Log.Message("[PannyMechColonist] 收到转化旗标，执行全图转化……");
                     DebugActionsMechColonist.ConvertAllMechs();
                 }
-                // 审计旗标：全量体检写结果文件
+                // 审计旗标：延迟 12 秒到游戏稳定再跑
                 if (File.Exists(AuditFlagPath))
                 {
                     try { File.Delete(AuditFlagPath); } catch { }
+                    auditAt = DateTime.Now.AddSeconds(12);
+                }
+                if (auditAt != DateTime.MinValue && DateTime.Now >= auditAt)
+                {
+                    auditAt = DateTime.MinValue;
                     RunAudit();
                 }
 
