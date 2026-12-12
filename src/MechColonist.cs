@@ -519,12 +519,8 @@ namespace PannyTrainer
                     // 的结论都是这个假象造成的。这里把它关掉并解除暂停。
                     try
                     {
-                        if (Find.WindowStack != null)
-                        {
-                            var fp = Find.WindowStack.WindowsForcePause;
-                            if (fp != null && fp.Count > 0)
-                                Find.WindowStack.TryRemoveAssignableFromType(typeof(Dialog_Debug), false);
-                        }
+                        if (Find.WindowStack != null && Find.WindowStack.WindowsForcePause)
+                            Find.WindowStack.TryRemoveAssignableFromType(typeof(Dialog_Debug), false);
                     }
                     catch { }
                     try
@@ -693,12 +689,12 @@ namespace PannyTrainer
                 {
                     int now2 = Find.TickManager.TicksGame;
                     int fpCount = -1;
-                    try { fpCount = Find.WindowStack.WindowsForcePause.Count; } catch { }
+                    try { fpCount = Find.WindowStack.Windows.Count; } catch { }
                     sb.Append("测试期间游戏推进 tick=").Append(now2 - ticksAtStart)
                       .Append("  当前速度=").Append(Find.TickManager.CurTimeSpeed)
                       .Append("  暂停=").Append(Find.TickManager.Paused ? "是" : "否")
                       .Append("  强制暂停=").Append(Find.TickManager.ForcePaused ? "是" : "否")
-                      .Append("  强制暂停窗口数=").Append(fpCount).Append('\n');
+                      .Append("  窗口数=").Append(fpCount).Append('\n');
                 }
                 catch { }
                 sb.Append("殖民标记=").Append(MechColonistUtil.IsMarked(p) ? "有 ✓" : "无 ✗").Append('\n');
