@@ -90,7 +90,12 @@ namespace PannyTrainer
             int n = 0;
             foreach (Map m in Find.Maps)
                 foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
-                    if (IsMarked(p)) { EnsureRacePatched(p.def); n++; }
+                    if (IsMarked(p))
+                    {
+                        EnsureRacePatched(p.def);
+                        try { p.Notify_DisabledWorkTypesChanged(); } catch { }
+                        n++;
+                    }
             return n;
         }
 
@@ -112,6 +117,8 @@ namespace PannyTrainer
                 }
 
                 EnsureRacePatched(p.def);
+                // race 白名单变了 → 清掉该小人的"禁用工作类型"缓存，否则 SetPriority 会被旧缓存拒绝
+                try { p.Notify_DisabledWorkTypesChanged(); } catch { }
 
                 HediffDef def = MarkDef;
                 if (def == null)
@@ -122,8 +129,10 @@ namespace PannyTrainer
 
                 if (p.workSettings == null) p.workSettings = new Pawn_WorkSettings(p);
                 p.workSettings.EnableAndInitializeIfNotAlreadyInitialized();
+                // 实测：EnableAndInitialize 会按 race.mechWorkTypePriorities 模板填优先级
+                // （沃芬民用机只给了 2 项）→ 这里一律强制拉到 3，确保"什么活都能干"。
                 foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
-                    if (p.workSettings.GetPriority(w) == 0) p.workSettings.SetPriority(w, 3);
+                    p.workSettings.SetPriority(w, 3);
 
                 if (p.skills == null) p.skills = new Pawn_SkillTracker(p);
                 p.skills.DirtyAptitudes();
