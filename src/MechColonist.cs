@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
+using System.Text;
 using HarmonyLib;
 using LudeonTK;
 using RimWorld;
@@ -10,30 +12,40 @@ using Verse.AI;
 namespace PannyTrainer
 {
     // ==================================================================
-    // 机械体 → 可操控殖民者（12-12 窗口五，用户任务：沃芬机械单位变成
-    // 和普通殖民者一样的成员：可指挥、有技能、能工作、有自己的名字）。
+    // 机械体 → 可操控殖民者（12-12 窗口五、六）。
+    // 用户任务：调试菜单「生成角色」里的沃芬机械单位（无人机/军用机械体/抵抗军
+    // 机械体…）生成后是敌对派系、不可操控；要求变成和普通殖民者一模一样：
+    // 可指挥、有技能、能工作、有自己的名字。
     //
-    // 本机 rev1365 IL 实证（详见交接包调研文档）：
-    //  1) 沃芬机械 intelligence=ToolUser → RaceProps.Humanlike=true，
-    //     Pawn.SetFaction(OfPlayer) 内部会调 PawnComponentsUtility.
-    //     AddAndRemoveDynamicComponents → 自动补 workSettings 等殖民者组件
-    //     （和原版招募转化同一条路）。
-    //  2) 但 SetFaction 只 DeRegisterPawn 不重登记（B3）→ 手动 RegisterPawn。
-    //  3) 殖民机械的工作资格被 RaceProperties.mechEnabledWorkTypes 白名单限制
-    //     （Pawn.GetDisabledWorkTypes→FillList，IL 019e-0206 实证）；沃芬没配
-    //     这个白名单 → 全部工作被禁。→ 转化时给 race 写入全部 WorkTypeDef。
-    //  4) 技能判定 SkillRequirement.PawnSatisfies：mechFixedSkillLevel 不满足
-    //     minLevel 时回落到真实技能记录；本移植版 Pawn_SkillTracker 给所有
-    //     humanlike 小人建全技能 → 不需要异种基因。
-    //  5) Mechanoid 决策树自带玩家机械工作分支（ThinkNode_ConditionalPlayer-
-    //     ControlledMech → JobGiver_Work），但该属性要求 CompOverseerSubject.
-    //     State==Overseen（需要机械师+控制组）→ Harmony 放行已标记的机械。
-    //  6) 无机械师看管会 feral（CanGoFeral→MechanitorUtility.IsColonyMech-
-    //     RequiringMechanitor）→ 同法放行。
-    //  7) Need_MechEnergy 会耗电自毁 → ShouldHaveNeed 对已标记机械返回 false。
+    // ── 本机 rev1365 IL 实证（决定方案的关键四点） ──
+    // 1) 沃芬机械的 race.intelligence = ToolUser(1)，而
+    //    RaceProperties.Humanlike = (intelligence >= 2)。整条「算不算殖民者」的链
+    //    都卡在这里：
+    //      Pawn.IsColonist → Faction.IsPlayer && RaceProps.Humanlike
+    //      MapPawns.FreeHumanlikesSpawnedOfFaction → 过滤 RaceProps.Humanlike
+    //      MapPawns.get_FreeColonistsSpawned → 就是上面那个列表
+    //    所以只改阵营不改 intelligence 的话，小人**进不了自由殖民者列表**
+    //    （进不了工作页、殖民者栏）。实测确有此现象。
+    // 2) 但直接改 def.race.intelligence 是全局的——会把敌对沃芬机械也变成人形
+    //    （生成时会带背景故事/特质、带情绪与社交需求）。故改为**逐个小人**覆盖：
+    //    Harmony prefix 挂 Pawn.get_RaceProps，只对「已转化」的小人返回一份
+    //    intelligence=Humanlike 的 RaceProperties 克隆（120 字段浅拷贝，每个 race
+    //    只克隆一次）。未转化的同族机械完全不受影响。
+    // 3) 殖民机械的工作资格另有白名单 RaceProperties.mechEnabledWorkTypes
+    //    （Pawn.GetDisabledWorkTypes→FillList，IL 实证）——克隆里直接填全部
+    //    WorkTypeDef。Pawn_WorkSettings.EnableAndInitialize 会按
+    //    mechWorkTypePriorities 模板只给少数几项（实测沃芬民用机只给 2 项），
+    //    所以转化后还要逐项 SetPriority(w, 3)。
+    // 4) Mechanoid 决策树自带玩家机械工作分支（ThinkNode_ConditionalPlayer-
+    //    ControlledMech → JobGiver_Work），但该条件依赖
+    //    Pawn.IsColonyMechPlayerControlled，它又要求 CompOverseerSubject.State
+    //    ==Overseen（需机械师+带宽）。同理 MechanitorUtility.
+    //    IsColonyMechRequiringMechanitor 会让无主机械野化。两者都对已转化小人放行。
+    // 5) Need_MechEnergy 会耗电并在耗尽时自毁 → ShouldHaveNeed 对已转化小人
+    //    屏蔽 MechEnergy 需求（Pawn_NeedsTracker.pawn 是 private，反射取）。
     //
-    // 标记 = 隐藏健康状态 Panny_MechColonist（Defs/MechColonist.xml），随存档
-    // 持久；读档时 GameComponentLoaded 重新给 race 打白名单补丁。
+    // 标记 = 隐藏健康状态 Panny_MechColonist（Defs/MechColonist.xml），随存档持久。
+    // 读档后 race 克隆表是内存态，由 MechColonistComponent 在首个 tick 重建。
     // ==================================================================
 
     public static class MechColonistUtil
@@ -41,7 +53,11 @@ namespace PannyTrainer
         public const string MarkDefName = "Panny_MechColonist";
 
         static HediffDef markDef;
-        static readonly HashSet<string> patchedRaces = new HashSet<string>();
+        static readonly List<FieldInfo> raceFields = new List<FieldInfo>();
+
+        // 每个 race 一份「人形克隆」；键是 ThingDef，未转化过的 race 不在表里（热路径零成本）。
+        static readonly Dictionary<ThingDef, RaceProperties> cloneByDef =
+            new Dictionary<ThingDef, RaceProperties>();
 
         public static HediffDef MarkDef
         {
@@ -56,8 +72,69 @@ namespace PannyTrainer
         public static bool IsMarked(Pawn p)
         {
             HediffDef def = MarkDef;
-            return def != null && p != null && p.health != null
-                && p.health.hediffSet != null && p.health.hediffSet.HasHediff(def);
+            if (def == null || p == null || p.health == null || p.health.hediffSet == null) return false;
+            return p.health.hediffSet.HasHediff(def);
+        }
+
+        static void InitRaceFields()
+        {
+            if (raceFields.Count > 0) return;
+            foreach (FieldInfo f in typeof(RaceProperties).GetFields(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                raceFields.Add(f);
+        }
+
+        /// 取（必要时创建）该 race 的人形克隆。
+        public static RaceProperties CloneFor(ThingDef def)
+        {
+            if (def == null || def.race == null) return null;
+            RaceProperties clone;
+            if (cloneByDef.TryGetValue(def, out clone)) return clone;
+            try
+            {
+                InitRaceFields();
+                clone = new RaceProperties();
+                foreach (FieldInfo f in raceFields)
+                {
+                    try { f.SetValue(clone, f.GetValue(def.race)); }
+                    catch { }
+                }
+                clone.intelligence = Intelligence.Humanlike;      // 关键：>=2 才算 Humanlike
+                clone.mechEnabledWorkTypes =
+                    new List<WorkTypeDef>(DefDatabase<WorkTypeDef>.AllDefsListForReading);
+                cloneByDef[def] = clone;
+                Log.Message("[PannyMechColonist] 已为人形克隆准备 race：" + def.defName);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] 克隆 race 失败（" + def.defName + "）：" + e.Message);
+                return null;
+            }
+            return clone;
+        }
+
+        /// 热路径用：不做标记检查，只看这个 race 是否已经有克隆。
+        public static bool TryGetClone(ThingDef def, out RaceProperties rp)
+        {
+            if (def == null) { rp = null; return false; }
+            return cloneByDef.TryGetValue(def, out rp);
+        }
+
+        /// 读档/刷新：为所有已转化小人重建 race 克隆（克隆表是内存态，不随存档走）。
+        public static int ReapplyForLoadedPawns()
+        {
+            int n = 0;
+            try
+            {
+                foreach (Map m in Find.Maps)
+                    foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
+                        if (IsMarked(p)) { CloneFor(p.def); n++; }
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] 重建 race 克隆失败：" + e.Message);
+            }
+            return n;
         }
 
         public static bool IsMech(Pawn p)
@@ -65,99 +142,77 @@ namespace PannyTrainer
             return p != null && p.RaceProps != null && p.RaceProps.IsMechanoid;
         }
 
-        // 给 race 写入「全部工作类型」白名单；每个 race 只打一次。
-        // 注意：本移植版字段类型是 List<WorkTypeDef>（CI 实证 CS0029），不是字符串表。
-        public static void EnsureRacePatched(ThingDef raceDef)
-        {
-            try
-            {
-                if (raceDef == null || raceDef.race == null) return;
-                if (!patchedRaces.Add(raceDef.defName)) return;
-                raceDef.race.mechEnabledWorkTypes =
-                    new List<WorkTypeDef>(DefDatabase<WorkTypeDef>.AllDefsListForReading);
-            }
-            catch (Exception e)
-            {
-                Log.Warning("[PannyMechColonist] race 白名单补丁失败（" +
-                    (raceDef == null ? "?" : raceDef.defName) + "）：" + e.Message);
-            }
-        }
-
-        // 读档后重建 race 补丁（def 修改不随存档持久）。
-        public static int ReapplyRacePatches()
-        {
-            patchedRaces.Clear();
-            int n = 0;
-            foreach (Map m in Find.Maps)
-                foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
-                    if (IsMarked(p))
-                    {
-                        EnsureRacePatched(p.def);
-                        try { p.Notify_DisabledWorkTypesChanged(); } catch { }
-                        n++;
-                    }
-            return n;
-        }
-
+        /// 把一个机械体转成殖民者。全部步骤都在 try/catch 里，失败返回原因，绝不抛。
         public static bool Convert(Pawn p, out string reason)
         {
             reason = null;
             if (p == null || p.Dead) { reason = "目标无效"; return false; }
-            if (!IsMech(p)) { reason = "不是机械体"; return false; }
+            if (p.health == null || p.health.hediffSet == null) { reason = "无健康组件"; return false; }
             try
             {
-                bool spawned = p.Spawned;
+                HediffDef def = MarkDef;
+                if (def == null)
+                {
+                    reason = "缺少 HediffDef " + MarkDefName + "（Defs/MechColonist.xml 未部署？）";
+                    return false;
+                }
+
+                bool wasSpawned = p.Spawned;
                 Map map = p.Map ?? Find.CurrentMap;
 
+                // ── 1. 先打标记：这样接下来的 SetFaction 触发
+                //    PawnComponentsUtility.AddAndRemoveDynamicComponents 时，
+                //    RaceProps 已经是 Humanlike，游戏会自己把殖民者该有的组件补齐。
+                if (!p.health.hediffSet.HasHediff(def)) p.health.AddHediff(def);
+                if (CloneFor(p.def) == null) { reason = "race 克隆失败"; return false; }
+                try { p.Notify_DisabledWorkTypesChanged(); } catch { }
+
+                // ── 2. 转阵营（1.7 这条路会自动补 workSettings 等组件）
                 if (p.Faction != Faction.OfPlayer)
                 {
                     try { if (p.jobs != null) p.jobs.EndCurrentJob(JobCondition.InterruptForced, false); } catch { }
                     p.SetFaction(Faction.OfPlayer, null);
-                    if (spawned && map != null) map.mapPawns.RegisterPawn(p);   // B3
+                    // B3：SetFaction 内部只 DeRegisterPawn，某些路径不会重新登记 → 兜一次
+                    if (wasSpawned && map != null && !map.mapPawns.AllPawnsSpawned.Contains(p))
+                        map.mapPawns.RegisterPawn(p);
                 }
 
-                EnsureRacePatched(p.def);
-                // race 白名单变了 → 清掉该小人的"禁用工作类型"缓存，否则 SetPriority 会被旧缓存拒绝
-                try { p.Notify_DisabledWorkTypesChanged(); } catch { }
-
-                HediffDef def = MarkDef;
-                if (def == null)
-                    Log.Warning("[PannyMechColonist] 找不到 HediffDef " + MarkDefName +
-                        "（Defs/MechColonist.xml 未部署？）");
-                else if (p.health != null && !p.health.hediffSet.HasHediff(def))
-                    p.health.AddHediff(def);
-
+                // ── 3. 工作设置：先确保存在，再把全部工作类型拉到优先级 3
                 if (p.workSettings == null) p.workSettings = new Pawn_WorkSettings(p);
-                p.workSettings.EnableAndInitializeIfNotAlreadyInitialized();
-                // 实测：EnableAndInitialize 会按 race.mechWorkTypePriorities 模板填优先级
-                // （沃芬民用机只给了 2 项）→ 这里一律强制拉到 3，确保"什么活都能干"。
+                try { p.workSettings.EnableAndInitializeIfNotAlreadyInitialized(); } catch { }
+                var stillOff = new List<string>();
                 foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
-                    p.workSettings.SetPriority(w, 3);
-
-                // 诊断：把仍被禁用（SetPriority 被拒）的工作类型记进日志，便于定位剩余限制来源。
-                try
                 {
-                    var stillOff = new List<string>();
-                    foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
-                        if (p.workSettings.GetPriority(w) == 0) stillOff.Add(w.defName);
-                    if (stillOff.Count > 0)
-                        Log.Warning("[PannyMechColonist] " + p.LabelShort + " 仍有 " + stillOff.Count +
-                            " 项工作被禁用：" + string.Join(", ", stillOff.ToArray()));
+                    try
+                    {
+                        if (p.WorkTypeIsDisabled(w)) { stillOff.Add(w.defName); continue; }
+                        p.workSettings.SetPriority(w, 3);
+                    }
+                    catch (Exception e) { stillOff.Add(w.defName + "(异常:" + e.GetType().Name + ")"); }
                 }
-                catch { }
 
+                // ── 4. 技能：本移植版 Pawn_SkillTracker 给所有记录建满（实测 12 项）
                 if (p.skills == null) p.skills = new Pawn_SkillTracker(p);
-                p.skills.DirtyAptitudes();
+                try { p.skills.DirtyAptitudes(); } catch { }
 
+                // ── 5. 需求：intelligence 变了，让它按新人形身份重算需求表
+                try { if (p.needs != null) p.needs.AddOrRemoveNeedsAsAppropriate(); } catch { }
+
+                // ── 6. 名字
                 TryGiveHumanName(p);
 
+                // ── 7. 收尾
                 try { if (p.jobs != null) p.jobs.CheckForJobOverride(); } catch { }
-                Find.ColonistBar.MarkColonistsDirty();
+                try { Find.ColonistBar.MarkColonistsDirty(); } catch { }
+
+                if (stillOff.Count > 0)
+                    Log.Warning("[PannyMechColonist] " + p.LabelShort + " 仍有 " + stillOff.Count +
+                        " 项工作不可用：" + string.Join(", ", stillOff.ToArray()));
                 return true;
             }
             catch (Exception e)
             {
-                reason = e.Message;
+                reason = e.GetType().Name + ": " + e.Message;
                 return false;
             }
         }
@@ -175,22 +230,32 @@ namespace PannyTrainer
 
     public static class MechColonistPatches
     {
-        // 已标记 → 直接算玩家控制（进 Mechanoid 树的工作分支）。
+        // 已转化小人 → 用带 Humanlike 的 RaceProperties 克隆（不污染同 race 的其它机械）。
+        static bool RacePropsPrefix(Pawn __instance, ref RaceProperties __result)
+        {
+            if (__instance == null) return true;
+            RaceProperties rp;
+            if (!MechColonistUtil.TryGetClone(__instance.def, out rp)) return true;   // 绝大多数小人走这里，O(1)
+            if (!MechColonistUtil.IsMarked(__instance)) return true;
+            __result = rp;
+            return false;
+        }
+
+        // 已转化 → 直接算玩家控制（进 Mechanoid 树的 JobGiver_Work 分支）。
         static bool PlayerControlledPrefix(Pawn __instance, ref bool __result)
         {
             if (MechColonistUtil.IsMarked(__instance)) { __result = true; return false; }
             return true;
         }
 
-        // 已标记 → 不需要机械师（不野化；CompOverseerSubject.CanGoFeral 走这里）。
+        // 已转化 → 不需要机械师（不野化；CompOverseerSubject.CanGoFeral 走这里）。
         static bool RequiringMechanitorPrefix(Pawn __0, ref bool __result)
         {
             if (MechColonistUtil.IsMarked(__0)) { __result = false; return false; }
             return true;
         }
 
-        // 已标记 → 不挂机械能量需求（不耗电、不自毁）。原参数名 nd（IL 实证）。
-        // 注意：本移植版 Pawn_NeedsTracker.pawn 是 private（CI 实证 CS1061）→ 反射取。
+        // 已转化 → 不挂机械能量需求（不耗电、不自毁）。Pawn_NeedsTracker.pawn 是 private。
         static FieldInfo trackerPawnField;
         static Pawn TrackerPawn(Pawn_NeedsTracker t)
         {
@@ -221,15 +286,24 @@ namespace PannyTrainer
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
+                int total = 4;
 
                 Type pawnT = AccessTools.TypeByName("Verse.Pawn");
+                MethodInfo raceProps = pawnT == null ? null
+                    : AccessTools.PropertyGetter(pawnT, "RaceProps");
+                if (raceProps != null)
+                {
+                    harmony.Patch(raceProps, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "RacePropsPrefix")));
+                    ok++;
+                }
+
                 MethodInfo controlled = pawnT == null ? null
                     : AccessTools.PropertyGetter(pawnT, "IsColonyMechPlayerControlled");
                 if (controlled != null)
                 {
                     harmony.Patch(controlled, prefix: new HarmonyMethod(
-                        typeof(MechColonistPatches).GetMethod("PlayerControlledPrefix",
-                            BindingFlags.Static | BindingFlags.NonPublic)));
+                        AccessTools.Method(typeof(MechColonistPatches), "PlayerControlledPrefix")));
                     ok++;
                 }
 
@@ -239,8 +313,7 @@ namespace PannyTrainer
                 if (requiring != null)
                 {
                     harmony.Patch(requiring, prefix: new HarmonyMethod(
-                        typeof(MechColonistPatches).GetMethod("RequiringMechanitorPrefix",
-                            BindingFlags.Static | BindingFlags.NonPublic)));
+                        AccessTools.Method(typeof(MechColonistPatches), "RequiringMechanitorPrefix")));
                     ok++;
                 }
 
@@ -251,12 +324,11 @@ namespace PannyTrainer
                 if (shouldHave != null)
                 {
                     harmony.Patch(shouldHave, prefix: new HarmonyMethod(
-                        typeof(MechColonistPatches).GetMethod("ShouldHaveNeedPrefix",
-                            BindingFlags.Static | BindingFlags.NonPublic)));
+                        AccessTools.Method(typeof(MechColonistPatches), "ShouldHaveNeedPrefix")));
                     ok++;
                 }
 
-                Log.Message("[PannyMechColonist] 机械转殖民者补丁已注册 " + ok + "/3");
+                Log.Message("[PannyMechColonist] 机械转殖民者补丁已注册 " + ok + "/" + total);
             }
             catch (Exception e)
             {
@@ -265,16 +337,7 @@ namespace PannyTrainer
         }
     }
 
-    // 读档/新开局后重建 race 白名单补丁（def 修改不随存档持久）。由 HealBoot.AddComponent 挂载。
-    // 注意：本移植版 GameComponent 的钩子叫 LoadedGame / StartedNewGame，
-    // 没有 vanilla 的 GameComponentLoaded（CI 实证 CS0115）；且 LoadedGame 时机偏早，
-    // 统一推迟到第一个 GameComponentTick 执行。
-    //
-    // 另挂一个文件驱动的自检探针（与 ChatProbe 同款模式，旗标不存在时零开销）：
-    //   旗标  %LocalLow%\...\PannyTrainer_MechTest.txt   （存在即触发一次）
-    //   结果  %LocalLow%\...\PannyTrainer_MechTestResult.txt
-    // 动作：在当前地图生成一台沃芬无人机 → 转化 → 30 秒后把派系/标记/工作配置/
-    //       技能数/当前任务写进结果文件并删除旗标。
+    // 读档后重建 race 克隆 + 文件驱动的自检探针（旗标不存在时零开销）。
     public class MechColonistComponent : GameComponent
     {
         bool reapplyPending;
@@ -285,26 +348,18 @@ namespace PannyTrainer
         string testReport;
         string testJobAtStart;
 
-        // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729），与 HealComponent 同款写法。
+        // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729）。
         public MechColonistComponent(Game g) { }
 
         static string BaseDir { get { return UnityEngine.Application.persistentDataPath; } }
-        static string ReapplyFlagPath { get { return System.IO.Path.Combine(BaseDir, "PannyTrainer_MechTest.txt"); } }
-        static string TestResultPath { get { return System.IO.Path.Combine(BaseDir, "PannyTrainer_MechTestResult.txt"); } }
+        static string FlagPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechTest.txt"); } }
+        static string ResultPath { get { return Path.Combine(BaseDir, "PannyTrainer_MechTestResult.txt"); } }
 
-        public override void LoadedGame()
-        {
-            reapplyPending = true;
-        }
+        public override void LoadedGame() { reapplyPending = true; }
+        public override void StartedNewGame() { reapplyPending = true; }
 
-        public override void StartedNewGame()
-        {
-            reapplyPending = true;
-        }
-
-        // 注意：本移植版合成键盘/鼠标输入全部无效（B52 实锤），暂停时 GameComponentTick
-        // 不跑 —— 所以整个探针挂在 GameComponentOnGUI（每帧都调，与暂停无关），
-        // 并用游戏内代码 CurTimeSpeed 解除暂停（内部赋值必定生效）。
+        // 探针挂 OnGUI：每帧都调、与暂停无关。本移植版合成键鼠输入无效（B52 实锤），
+        // 暂停时 GameComponentTick 不跑，所以不能用 tick。
         public override void GameComponentOnGUI()
         {
             try
@@ -312,9 +367,9 @@ namespace PannyTrainer
                 if (reapplyPending)
                 {
                     reapplyPending = false;
-                    int n = MechColonistUtil.ReapplyRacePatches();
+                    int n = MechColonistUtil.ReapplyForLoadedPawns();
                     if (n > 0)
-                        Log.Message("[PannyMechColonist] 重建 race 工作白名单，涉及 " + n + " 台已转化机械。");
+                        Log.Message("[PannyMechColonist] 已为 " + n + " 台已转化机械重建 race 克隆。");
                 }
 
                 DateTime now = DateTime.Now;
@@ -323,7 +378,7 @@ namespace PannyTrainer
 
                 if (phase == 0)
                 {
-                    if (System.IO.File.Exists(ReapplyFlagPath)) StartTest();
+                    if (File.Exists(FlagPath)) StartTest();
                     return;
                 }
                 if (phase == 1 && now >= recheckAt) FinishTest();
@@ -332,7 +387,7 @@ namespace PannyTrainer
             {
                 Log.Error("[PannyMechColonist] 自检探针异常（已停止，不影响游戏）：" + e);
                 phase = 0;
-                try { if (System.IO.File.Exists(ReapplyFlagPath)) System.IO.File.Delete(ReapplyFlagPath); } catch { }
+                try { if (File.Exists(FlagPath)) File.Delete(FlagPath); } catch { }
             }
         }
 
@@ -342,69 +397,70 @@ namespace PannyTrainer
             testReport = null;
             testPawn = null;
             Map map = Find.CurrentMap;
-            if (map == null)
-            {
-                WriteTest("无当前地图，测试中止。");
-                EndTest();
-                return;
-            }
+            if (map == null) { WriteTest("无当前地图，测试中止。"); EndTest(); return; }
+
             PawnKindDef kind = null;
             foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
             {
                 if (k.race == null || k.race.race == null || !k.race.race.IsMechanoid) continue;
                 if (k.defName.StartsWith("Wolfein_Mechanoid")) { kind = k; break; }
-                if (kind == null) kind = k;   // 兜底：任意机械 kind
+                if (kind == null) kind = k;
             }
-            if (kind == null)
-            {
-                WriteTest("找不到任何机械 PawnKindDef，测试中止。");
-                EndTest();
-                return;
-            }
+            if (kind == null) { WriteTest("找不到机械 PawnKindDef。"); EndTest(); return; }
+
             string r;
-            // 走真实路径：按 PawnKind 的默认派系（沃芬敌对）生成，再转化。
+            // 走真实路径：按 PawnKind 默认派系（沃芬敌对）生成，再转化
             Pawn p = DebugActionsMechColonist.SpawnAndConvert(kind, out r, false);
-            if (p == null)
-            {
-                WriteTest("生成+转化失败：" + r);
-                EndTest();
-                return;
-            }
+            if (p == null) { WriteTest("生成+转化失败：" + r); EndTest(); return; }
+
             testPawn = p;
             testJobAtStart = JobLabel(p);
             testReport = "kind=" + kind.defName + "（默认派系生成）转化回执=" + (r ?? "OK") + "\n";
-            try
-            {
-                if (Find.TickManager != null) Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
-            }
+            try { Find.TickManager.CurTimeSpeed = TimeSpeed.Normal; }
             catch (Exception e) { testReport += "解除暂停失败：" + e.Message + "\n"; }
             recheckAt = DateTime.Now.AddSeconds(30);
-            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，30 秒后复查行为。");
+            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，30 秒后复查。");
         }
 
         void FinishTest()
         {
-            var sb = new System.Text.StringBuilder();
+            var sb = new StringBuilder();
             sb.Append(testReport);
             Pawn p = testPawn;
             if (p == null || p.Dead || p.Map == null)
             {
-                sb.Append("复查时目标已失效（死亡/消失）。\n");
+                sb.Append("复查时目标已失效。\n");
             }
             else
             {
-                sb.Append("派系=").Append(p.Faction == Faction.OfPlayer ? "OfPlayer ✓" : (p.Faction == null ? "null" : p.Faction.Name + " ✗")).Append('\n');
+                sb.Append("派系=").Append(p.Faction == Faction.OfPlayer ? "OfPlayer ✓"
+                    : (p.Faction == null ? "null" : p.Faction.Name + " ✗")).Append('\n');
                 sb.Append("殖民标记=").Append(MechColonistUtil.IsMarked(p) ? "有 ✓" : "无 ✗").Append('\n');
                 sb.Append("名字=").Append(p.Name != null ? p.Name.ToString() : "(无名)").Append('\n');
-                sb.Append("workSettings=").Append(p.workSettings != null ? "存在 ✓" : "无 ✗");
+                try
+                {
+                    sb.Append("RaceProps.intelligence=").Append(p.RaceProps.intelligence)
+                      .Append(p.RaceProps.Humanlike ? "（Humanlike ✓）" : "（非 Humanlike ✗）").Append('\n');
+                }
+                catch { }
+                try { sb.Append("IsColonist=").Append(p.IsColonist ? "是 ✓" : "否 ✗").Append('\n'); } catch { }
+                try { sb.Append("IsFreeColonist=").Append(p.IsFreeColonist ? "是 ✓" : "否 ✗").Append('\n'); } catch { }
+                try
+                {
+                    sb.Append("在 FreeColonistsSpawned=")
+                      .Append(p.Map.mapPawns.FreeColonistsSpawned.Contains(p) ? "是 ✓" : "否 ✗").Append('\n');
+                }
+                catch { }
+
+                int act = 0, dis = 0;
                 if (p.workSettings != null)
                 {
-                    int act = 0;
                     foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
-                        if (p.workSettings.GetPriority(w) > 0) act++;
-                    sb.Append("（启用工作类型 ").Append(act).Append(" 个）");
+                        if (p.workSettings.GetPriority(w) > 0) act++; else dis++;
                 }
-                sb.Append('\n');
+                sb.Append("workSettings=").Append(p.workSettings != null ? "存在 ✓" : "无 ✗")
+                  .Append("（启用 ").Append(act).Append(" / 禁用 ").Append(dis).Append("）\n");
+
                 int skillCount = -1;
                 try
                 {
@@ -418,15 +474,19 @@ namespace PannyTrainer
                 catch { }
                 sb.Append("技能记录=").Append(skillCount >= 0 ? skillCount + " 个" :
                     (p.skills != null ? "有（数量未知）" : "无 ✗")).Append('\n');
-                string job = JobLabel(p);
-                sb.Append("转化瞬间任务=").Append(testJobAtStart ?? "?").Append('\n');
-                sb.Append("30 秒后任务=").Append(job).Append('\n');
+
                 try
                 {
-                    sb.Append("在自由殖民者列表=").Append(p.Map.mapPawns.FreeColonists.Contains(p) ? "是 ✓" : "否 ✗").Append('\n');
+                    var nd = new List<string>();
+                    if (p.needs != null && p.needs.AllNeeds != null)
+                        foreach (Need n in p.needs.AllNeeds) nd.Add(n.def.defName);
+                    sb.Append("需求=").Append(nd.Count == 0 ? "(无)" : string.Join(", ", nd.ToArray())).Append('\n');
                 }
                 catch { }
-                sb.Append("玩家控制判定=").Append(p.IsPlayerControlled ? "是 ✓" : "否 ✗").Append('\n');
+
+                sb.Append("转化瞬间任务=").Append(testJobAtStart ?? "?").Append('\n');
+                sb.Append("30 秒后任务=").Append(JobLabel(p)).Append('\n');
+                try { sb.Append("玩家控制判定=").Append(p.IsPlayerControlled ? "是 ✓" : "否 ✗").Append('\n'); } catch { }
                 try
                 {
                     sb.Append("殖民机械玩家控制=").Append(p.IsColonyMechPlayerControlled ? "是 ✓" : "否 ✗")
@@ -439,7 +499,11 @@ namespace PannyTrainer
                     sb.Append("监管组件=").Append(comp == null ? "无" : "有，状态 " + comp.State).Append('\n');
                 }
                 catch { }
-                sb.Append("心智状态=").Append(p.MentalStateDef != null ? p.MentalStateDef.defName + " ✗" : "无 ✓").Append('\n');
+                try
+                {
+                    sb.Append("心智状态=").Append(p.MentalStateDef != null ? p.MentalStateDef.defName + " ✗" : "无 ✓").Append('\n');
+                }
+                catch { }
             }
             WriteTest(sb.ToString());
             Log.Message("[PannyMechColonist] 自检完成，结果见 PannyTrainer_MechTestResult.txt");
@@ -450,12 +514,12 @@ namespace PannyTrainer
         {
             phase = 0;
             testPawn = null;
-            try { if (System.IO.File.Exists(ReapplyFlagPath)) System.IO.File.Delete(ReapplyFlagPath); } catch { }
+            try { if (File.Exists(FlagPath)) File.Delete(FlagPath); } catch { }
         }
 
         static void WriteTest(string text)
         {
-            try { System.IO.File.WriteAllText(TestResultPath, text, System.Text.Encoding.UTF8); }
+            try { File.WriteAllText(ResultPath, text, Encoding.UTF8); }
             catch (Exception e) { Log.Warning("[PannyMechColonist] 写结果失败：" + e.Message); }
         }
 
@@ -496,7 +560,8 @@ namespace PannyTrainer
             foreach (Pawn p in tmp)
             {
                 string r;
-                if (MechColonistUtil.Convert(p, out r)) n++; else f++;
+                if (MechColonistUtil.Convert(p, out r)) n++;
+                else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
             }
             Log.Message("[PannyMechColonist] 全图转化：成功 " + n + " 台，失败 " + f + "。");
             Messages.Message("潘妮：已把 " + n + " 台机械体转化为可操控殖民者（失败 " + f + "）。",
@@ -515,7 +580,8 @@ namespace PannyTrainer
                 Pawn p = o as Pawn;
                 if (p == null || !MechColonistUtil.IsMech(p)) continue;
                 string r;
-                if (MechColonistUtil.Convert(p, out r)) n++; else f++;
+                if (MechColonistUtil.Convert(p, out r)) n++;
+                else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
             }
             Log.Message("[PannyMechColonist] 选中转化：成功 " + n + " 台，失败 " + f + "。");
         }
@@ -542,7 +608,7 @@ namespace PannyTrainer
         static void SpawnOne(PawnKindDef kind)
         {
             string r;
-            Pawn p = SpawnAndConvert(kind, out r);
+            Pawn p = SpawnAndConvert(kind, out r, false);
             if (p != null)
                 Log.Message("[PannyMechColonist] 已生成并转化机械殖民者：" +
                     (p.Name != null ? p.Name.ToString() : p.Label) + "（" + kind.defName + "）");
@@ -550,9 +616,8 @@ namespace PannyTrainer
                 Log.Warning("[PannyMechColonist] 生成/转化失败：" + r);
         }
 
-        // 生成一台机械并立即转化。成功返回 pawn，失败返回 null + 原因。
-        // forcePlayerFaction=false 时走「敌对派系生成 → 转化」这条真实路径（SetFaction+RegisterPawn），
-        // 这正是用户实际遇到的场景（调试菜单生成的是沃芬敌对派系机械）。
+        /// 生成一台机械并立即转化。
+        /// forcePlayerFaction=false 时按 PawnKind 默认派系生成（= 沃芬敌对，真实场景）。
         public static Pawn SpawnAndConvert(PawnKindDef kind, out string reason, bool forcePlayerFaction = true)
         {
             reason = null;
@@ -563,7 +628,6 @@ namespace PannyTrainer
                     : PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind));
                 Map map = Find.CurrentMap;
                 if (map == null) { reason = "无当前地图"; return null; }
-                // TryPlaceThing(Near) 自带可走格与就近回退（本移植版没有 TryFindNewVisitorCell）
                 if (!GenPlace.TryPlaceThing(p, UI.MouseCell(), map, ThingPlaceMode.Near))
                     GenPlace.TryPlaceThing(p, map.Center, map, ThingPlaceMode.Near);
                 string r;
@@ -572,7 +636,7 @@ namespace PannyTrainer
             }
             catch (Exception e)
             {
-                reason = e.Message;
+                reason = e.GetType().Name + ": " + e.Message;
                 return null;
             }
         }
