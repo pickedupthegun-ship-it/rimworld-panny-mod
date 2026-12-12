@@ -472,6 +472,7 @@ namespace PannyTrainer
         int phase;                       // 0=空闲 1=等复查
         DateTime recheckAt;
         DateTime lastScan;
+        int ticksAtStart;
         Pawn testPawn;
         string testReport;
         string testJobAtStart;
@@ -510,7 +511,19 @@ namespace PannyTrainer
                     if (File.Exists(FlagPath)) StartTest();
                     return;
                 }
-                if (phase == 1 && now >= recheckAt) FinishTest();
+                if (phase == 1)
+                {
+                    // quicktest 读档后会被多处逻辑再次暂停（弹窗/事件），
+                    // 时间不走 → 小人根本没有思考机会。这里持续把速度拉回正常。
+                    try
+                    {
+                        if (Find.TickManager != null
+                            && Find.TickManager.CurTimeSpeed == TimeSpeed.Paused)
+                            Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+                    }
+                    catch { }
+                    if (now >= recheckAt) FinishTest();
+                }
             }
             catch (Exception e)
             {
@@ -549,6 +562,7 @@ namespace PannyTrainer
             testReport = "kind=" + kind.defName + "（默认派系生成）转化回执=" + (r ?? "OK") + "\n";
             try { Find.TickManager.CurTimeSpeed = TimeSpeed.Normal; }
             catch (Exception e) { testReport += "解除暂停失败：" + e.Message + "\n"; }
+            try { ticksAtStart = Find.TickManager.TicksGame; } catch { ticksAtStart = -1; }
 
             // 真实工作验证：在地图上找一棵植物并标记「砍伐」，看这台机械殖民者会不会
             // 自己领活去干。这是「能工作」最硬的证据（比只看工作优先级可靠）。
@@ -664,6 +678,14 @@ namespace PannyTrainer
             {
                 sb.Append("派系=").Append(p.Faction == Faction.OfPlayer ? "OfPlayer ✓"
                     : (p.Faction == null ? "null" : p.Faction.Name + " ✗")).Append('\n');
+                try
+                {
+                    int now2 = Find.TickManager.TicksGame;
+                    sb.Append("测试期间游戏推进 tick=").Append(now2 - ticksAtStart)
+                      .Append("  当前速度=").Append(Find.TickManager.CurTimeSpeed)
+                      .Append("  暂停=").Append(Find.TickManager.Paused ? "是" : "否").Append('\n');
+                }
+                catch { }
                 sb.Append("殖民标记=").Append(MechColonistUtil.IsMarked(p) ? "有 ✓" : "无 ✗").Append('\n');
                 sb.Append("名字=").Append(p.Name != null ? p.Name.ToString() : "(无名)").Append('\n');
                 try
