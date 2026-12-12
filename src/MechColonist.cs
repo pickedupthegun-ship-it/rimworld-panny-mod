@@ -381,6 +381,35 @@ namespace PannyTrainer
             }
             catch { }
         }
+
+        // 已转化 → 不做随机情绪崩溃。
+        // 转化后 intelligence=Humanlike 会带上 Mood 需求；机械没有像样的环境与社交，
+        // 情绪很容易掉到崩溃线以下，实测 8 秒游戏时间内就进了「骂人狂欢」
+        // （MentalStateDef=InsultingSpree，当前任务 Insult / JobDriver_Insult），
+        // 一个只会骂人不会干活的殖民者显然不是用户要的。只拦「情绪导致的随机崩溃」，
+        // 不影响其它机制（如征召、指令、精神叶等）。
+        static FieldInfo breakerPawnField;
+        static Pawn BreakerPawn(MentalBreaker b)
+        {
+            try
+            {
+                if (breakerPawnField == null)
+                    breakerPawnField = AccessTools.Field(typeof(MentalBreaker), "pawn");
+                return breakerPawnField == null ? null : breakerPawnField.GetValue(b) as Pawn;
+            }
+            catch { return null; }
+        }
+
+        static bool NoRandomBreaksPrefix(MentalBreaker __instance, ref bool __result)
+        {
+            if (MechColonistUtil.IsMarked(BreakerPawn(__instance))) { __result = false; return false; }
+            return true;
+        }
+
+        static bool NoMoodBreakPrefix(MentalBreaker __instance)
+        {
+            return !MechColonistUtil.IsMarked(BreakerPawn(__instance));
+        }
     }
 
     [StaticConstructorOnStartup]
@@ -392,7 +421,7 @@ namespace PannyTrainer
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
-                int total = 5;
+                int total = 7;
 
                 Type pawnT = AccessTools.TypeByName("Verse.Pawn");
                 MethodInfo raceProps = pawnT == null ? null
@@ -456,6 +485,24 @@ namespace PannyTrainer
                         AccessTools.Method(typeof(MechColonistPatches), "JobGiverWorkCountPostfix")));
                 }
 
+                Type mbT = AccessTools.TypeByName("RimWorld.MentalBreaker");
+                MethodInfo canBreak = mbT == null ? null
+                    : AccessTools.PropertyGetter(mbT, "CanDoRandomMentalBreaks");
+                if (canBreak != null)
+                {
+                    harmony.Patch(canBreak, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "NoRandomBreaksPrefix")));
+                    ok++;
+                }
+                MethodInfo moodBreak = mbT == null ? null
+                    : AccessTools.Method(mbT, "TryDoRandomMoodCausedMentalBreak", Type.EmptyTypes);
+                if (moodBreak != null)
+                {
+                    harmony.Patch(moodBreak, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "NoMoodBreakPrefix")));
+                    ok++;
+                }
+
                 Log.Message("[PannyMechColonist] 机械转殖民者补丁已注册 " + ok + "/" + total);
             }
             catch (Exception e)
@@ -471,6 +518,7 @@ namespace PannyTrainer
         bool reapplyPending;
         int phase;                       // 0=空闲 1=等复查
         DateTime recheckAt;
+        DateTime hardDeadline;
         DateTime lastScan;
         int ticksAtStart;
         Pawn testPawn;
@@ -546,7 +594,8 @@ namespace PannyTrainer
                         if (tm != null && tm.Paused) tm.TogglePaused();
                     }
                     catch { }
-                    if (now >= recheckAt) FinishTest();
+                    if (now >= recheckAt && TicksElapsed() >= 1500) FinishTest();
+                    else if (now >= hardDeadline) FinishTest();
                 }
             }
             catch (Exception e)
@@ -594,7 +643,17 @@ namespace PannyTrainer
             testReport += testWorkOrder + "\n";
 
             recheckAt = DateTime.Now.AddSeconds(90);
-            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，90 秒后复查。");
+            hardDeadline = DateTime.Now.AddSeconds(400);
+            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName +
+                "，等 1500 游戏 tick（最多 400 秒）后复查。");
+        }
+
+        // quicktest 里各种弹窗会把游戏按在暂停态，墙钟 90 秒可能只推进 8 秒游戏时间，
+        // 所以复查条件用「游戏内 tick 数」而不是墙钟。
+        int TicksElapsed()
+        {
+            try { return Find.TickManager.TicksGame - ticksAtStart; }
+            catch { return 0; }
         }
 
         static string TryOrderWork(Pawn p)
