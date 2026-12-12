@@ -678,10 +678,55 @@ namespace PannyTrainer
                     sb.Append("JobGiver_Work 被调用次数=").Append(MechColonistPatches.WorkGiverCalls)
                       .Append("  派出工作次数=").Append(MechColonistPatches.WorkGiverJobsIssued).Append('\n');
                 }
-                catch { }
+                catch (Exception e) { sb.Append("工作诊断读取失败：").Append(e.Message).Append('\n'); }
 
+                // 身体能力：无人机若无 Manipulation，绝大多数工作 giver 会被
+                // MissingRequiredCapacity 直接跳过——那才是「优先级都设好了却不干活」的原因。
                 try
                 {
+                    var caps = new List<string>();
+                    foreach (PawnCapacityDef c in DefDatabase<PawnCapacityDef>.AllDefsListForReading)
+                    {
+                        float lv = -1f;
+                        try { lv = p.health.capacities.GetLevel(c); } catch { continue; }
+                        if (lv <= 0.001f || c.defName == "Manipulation" || c.defName == "Moving"
+                            || c.defName == "Sight" || c.defName == "Consciousness")
+                            caps.Add(c.defName + "=" + lv.ToString("0.##"));
+                    }
+                    sb.Append("关键身体能力=").Append(string.Join(", ", caps.ToArray())).Append('\n');
+
+                    int total = 0, missingCap = 0, skipped = 0, usable = 0;
+                    var samples = new List<string>();
+                    var list = p.workSettings.WorkGiversInOrderNormal;
+                    for (int i = 0; i < list.Count && total < 400; i++)
+                    {
+                        WorkGiver g = list[i];
+                        total++;
+                        try
+                        {
+                            WorkGiver_Scanner sc = g as WorkGiver_Scanner;
+                            if (sc != null && sc.MissingRequiredCapacity(p))
+                            {
+                                missingCap++;
+                                if (samples.Count < 6) samples.Add(g.def.defName + "[缺能力]");
+                                continue;
+                            }
+                            if (g.ShouldSkip(p))
+                            {
+                                skipped++;
+                                if (samples.Count < 6) samples.Add(g.def.defName + "[跳过]");
+                                continue;
+                            }
+                            usable++;
+                        }
+                        catch { }
+                    }
+                    sb.Append("giver 统计=共 ").Append(total).Append("，缺身体能力 ").Append(missingCap)
+                      .Append("，ShouldSkip ").Append(skipped).Append("，可用 ").Append(usable).Append('\n');
+                    if (samples.Count > 0)
+                        sb.Append("样例=").Append(string.Join(", ", samples.ToArray())).Append('\n');
+                }
+                catch (Exception e) { sb.Append("身体能力诊断失败：").Append(e.Message).Append('\n'); }
                     string treeName = p.RaceProps.thinkTreeMain != null
                         ? p.RaceProps.thinkTreeMain.defName : "(无)";
                     sb.Append("主思考树=").Append(TreeReport(treeName)).Append('\n');
