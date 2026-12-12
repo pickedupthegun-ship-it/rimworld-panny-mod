@@ -103,6 +103,23 @@ namespace PannyTrainer
                 clone.intelligence = Intelligence.Humanlike;      // 关键：>=2 才算 Humanlike
                 clone.mechEnabledWorkTypes =
                     new List<WorkTypeDef>(DefDatabase<WorkTypeDef>.AllDefsListForReading);
+
+                // 换成普通殖民者的思考树。Mechanoid 树里的 JobGiver_Work 挂在
+                // ThinkNode_ConditionalWorkMode 之下，而该条件要求「有机械师统御者」；
+                // 实测即便放行到 Work 模式、身体能力全 1、290 条 giver 里 144 条可用，
+                // 仍然派不出任何活（JobGiver_Work 调用 2 次、派出 0 次）。
+                // 直接用 Humanlike 树才是「和普通殖民者一模一样」。
+                try
+                {
+                    ThinkTreeDef main = DefDatabase<ThinkTreeDef>.GetNamedSilentFail("Humanlike");
+                    ThinkTreeDef cons = DefDatabase<ThinkTreeDef>.GetNamedSilentFail("HumanlikeConstant");
+                    if (main != null) clone.thinkTreeMain = main;
+                    if (cons != null) clone.thinkTreeConstant = cons;
+                }
+                catch (Exception e)
+                {
+                    Log.Warning("[PannyMechColonist] 切换思考树失败：" + e.Message);
+                }
                 cloneByDef[def] = clone;
                 Log.Message("[PannyMechColonist] 已为人形克隆准备 race：" + def.defName);
             }
