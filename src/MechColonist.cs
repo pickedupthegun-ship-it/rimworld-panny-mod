@@ -243,6 +243,9 @@ namespace PannyTrainer
                 TryGiveHumanName(p);
 
                 // ── 7. 收尾
+                // 转化后如果它正卡在 Wait_Wander 里（长达 40~50 秒不重新决策），
+                // 一定要先打断，否则玩家会以为它「不干活」。
+                try { if (p.jobs != null) p.jobs.EndCurrentJob(JobCondition.InterruptForced, false); } catch { }
                 try { if (p.jobs != null) p.jobs.CheckForJobOverride(); } catch { }
                 try { Find.ColonistBar.MarkColonistsDirty(); } catch { }
 
@@ -552,8 +555,8 @@ namespace PannyTrainer
             testWorkOrder = TryOrderWork(p);
             testReport += testWorkOrder + "\n";
 
-            recheckAt = DateTime.Now.AddSeconds(45);
-            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，45 秒后复查。");
+            recheckAt = DateTime.Now.AddSeconds(90);
+            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，90 秒后复查。");
         }
 
         static string TryOrderWork(Pawn p)
@@ -579,7 +582,11 @@ namespace PannyTrainer
                         Thing w = ThingMaker.MakeThing(wallDef, ThingDefOf.WoodLog);
                         GenSpawn.Spawn(w, c, map);
                         map.designationManager.AddDesignation(new Designation(w, DesignationDefOf.Deconstruct));
-                        return "工作验证：已在身边造木墙并标拆除（" + c + "）";
+                        // 关键：小人转化后往往正卡在一个 40~50 秒的 Wait_Wander job 里，
+                        // 期间根本不会重新决策（实测 45 秒内 JobGiver_Work 只被调用 2 次）。
+                        // 这里直接打断当前 job，逼它立刻重新思考。
+                        try { if (p.jobs != null) p.jobs.EndCurrentJob(JobCondition.InterruptForced, false); } catch { }
+                        return "工作验证：已在身边造木墙并标拆除（" + c + "），并打断当前 job 促其重新决策";
                     }
                     return "工作验证：身边找不到空地造墙";
                 }
@@ -785,7 +792,7 @@ namespace PannyTrainer
 
                 try
                 {
-                    sb.Append("45 秒后任务=").Append(JobLabel(p)).Append('\n');
+                    sb.Append("90 秒后任务=").Append(JobLabel(p)).Append('\n');
                 }
                 catch { }
 
