@@ -316,6 +316,31 @@ namespace PannyTrainer
             { __result = false; return false; }
             return true;
         }
+
+        // 已转化 → 按「工作模式」放行。
+        // 这是「不干活」的真正原因（IL 实证 ThinkNode_ConditionalWorkMode.Satisfied）：
+        //   if (!pawn.RaceProps.IsMechanoid) ...;
+        //   if (pawn.Faction != Faction.OfPlayer) return false;
+        //   overseer = MechanitorUtility.GetOverseer(pawn);
+        //   if (overseer == null) return false;          ← 转化后的机械没有机械师，卡在这里
+        //   return overseer.mechanitor.GetControlGroup(pawn).WorkMode == this.workMode;
+        // Mechanoid 思考树里 JobGiver_Work 正挂在这个节点下面，所以之前
+        // 工作优先级 26 项、思考树也有工作节点，却一直只在 Wait_Wander。
+        // 只对 Work 模式放行，其它模式（Escort/Recharge/SelfShutdown）保持原判定。
+        static FieldInfo workModeField;
+        static bool WorkModePrefix(ThinkNode_ConditionalWorkMode __instance, Pawn __0, ref bool __result)
+        {
+            if (!MechColonistUtil.IsMarked(__0)) return true;
+            try
+            {
+                if (workModeField == null)
+                    workModeField = AccessTools.Field(typeof(ThinkNode_ConditionalWorkMode), "workMode");
+                var wm = workModeField == null ? null : workModeField.GetValue(__instance) as MechWorkModeDef;
+                __result = wm != null && wm.defName == "Work";
+            }
+            catch { __result = false; }
+            return false;
+        }
     }
 
     [StaticConstructorOnStartup]
@@ -327,7 +352,7 @@ namespace PannyTrainer
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
-                int total = 4;
+                int total = 5;
 
                 Type pawnT = AccessTools.TypeByName("Verse.Pawn");
                 MethodInfo raceProps = pawnT == null ? null
@@ -366,6 +391,17 @@ namespace PannyTrainer
                 {
                     harmony.Patch(shouldHave, prefix: new HarmonyMethod(
                         AccessTools.Method(typeof(MechColonistPatches), "ShouldHaveNeedPrefix")));
+                    ok++;
+                }
+
+                Type wmT = AccessTools.TypeByName("Verse.AI.ThinkNode_ConditionalWorkMode");
+                Type pawnT2 = AccessTools.TypeByName("Verse.Pawn");
+                MethodInfo satisfied = (wmT == null || pawnT2 == null) ? null
+                    : AccessTools.Method(wmT, "Satisfied", new[] { pawnT2 });
+                if (satisfied != null)
+                {
+                    harmony.Patch(satisfied, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "WorkModePrefix")));
                     ok++;
                 }
 
