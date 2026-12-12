@@ -256,9 +256,10 @@ namespace PannyTrainer
     //       技能数/当前任务写进结果文件并删除旗标。
     public class MechColonistComponent : GameComponent
     {
-        bool reapplyOnTick;
-        bool testRunning;
-        int testNextTick;
+        bool reapplyPending;
+        int phase;                       // 0=空闲 1=等复查
+        DateTime recheckAt;
+        DateTime lastScan;
         Pawn testPawn;
         string testReport;
 
@@ -271,49 +272,51 @@ namespace PannyTrainer
 
         public override void LoadedGame()
         {
-            reapplyOnTick = true;   // 保险：等地图/小人就位后的第一个 tick 再重建
+            reapplyPending = true;
         }
 
         public override void StartedNewGame()
         {
-            reapplyOnTick = true;
+            reapplyPending = true;
         }
 
-        public override void GameComponentTick()
+        // 注意：本移植版合成键盘/鼠标输入全部无效（B52 实锤），暂停时 GameComponentTick
+        // 不跑 —— 所以整个探针挂在 GameComponentOnGUI（每帧都调，与暂停无关），
+        // 并用游戏内代码 CurTimeSpeed 解除暂停（内部赋值必定生效）。
+        public override void GameComponentOnGUI()
         {
             try
             {
-                if (reapplyOnTick)
+                if (reapplyPending)
                 {
-                    reapplyOnTick = false;
+                    reapplyPending = false;
                     int n = MechColonistUtil.ReapplyRacePatches();
                     if (n > 0)
                         Log.Message("[PannyMechColonist] 重建 race 工作白名单，涉及 " + n + " 台已转化机械。");
                 }
 
-                if (Find.TickManager == null || Find.TickManager.TicksGame % 60 != 0) return;
-                int now = Find.TickManager.TicksGame;
+                DateTime now = DateTime.Now;
+                if ((now - lastScan).TotalSeconds < 2.0) return;
+                lastScan = now;
 
-                if (!testRunning)
+                if (phase == 0)
                 {
-                    if (!System.IO.File.Exists(ReapplyFlagPath)) return;
-                    StartTest(now);
+                    if (System.IO.File.Exists(ReapplyFlagPath)) StartTest();
                     return;
                 }
-                if (now < testNextTick) return;
-                FinishTest();
+                if (phase == 1 && now >= recheckAt) FinishTest();
             }
             catch (Exception e)
             {
                 Log.Error("[PannyMechColonist] 自检探针异常（已停止，不影响游戏）：" + e);
-                testRunning = false;
+                phase = 0;
                 try { if (System.IO.File.Exists(ReapplyFlagPath)) System.IO.File.Delete(ReapplyFlagPath); } catch { }
             }
         }
 
-        void StartTest(int now)
+        void StartTest()
         {
-            testRunning = true;
+            phase = 1;
             testReport = null;
             testPawn = null;
             Map map = Find.CurrentMap;
@@ -346,7 +349,12 @@ namespace PannyTrainer
             }
             testPawn = p;
             testReport = "kind=" + kind.defName + " 转化回执=" + (r ?? "OK") + "\n";
-            testNextTick = now + 1800;   // 30 秒后复查
+            try
+            {
+                if (Find.TickManager != null) Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+            }
+            catch (Exception e) { testReport += "解除暂停失败：" + e.Message + "\n"; }
+            recheckAt = DateTime.Now.AddSeconds(30);
             Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，30 秒后复查行为。");
         }
 
@@ -409,6 +417,18 @@ namespace PannyTrainer
                 catch { }
                 sb.Append("当前任务=").Append(job).Append('\n');
                 sb.Append("玩家控制判定=").Append(p.IsPlayerControlled ? "是 ✓" : "否 ✗").Append('\n');
+                try
+                {
+                    sb.Append("殖民机械玩家控制=").Append(p.IsColonyMechPlayerControlled ? "是 ✓" : "否 ✗")
+                      .Append("  殖民机械=").Append(p.IsColonyMech ? "是" : "否").Append('\n');
+                }
+                catch { }
+                try
+                {
+                    var comp = p.GetComp<CompOverseerSubject>();
+                    sb.Append("监管组件=").Append(comp == null ? "无" : "有，状态 " + comp.State).Append('\n');
+                }
+                catch { }
                 sb.Append("心智状态=").Append(p.MentalStateDef != null ? p.MentalStateDef.defName + " ✗" : "无 ✓").Append('\n');
             }
             WriteTest(sb.ToString());
@@ -418,7 +438,7 @@ namespace PannyTrainer
 
         void EndTest()
         {
-            testRunning = false;
+            phase = 0;
             testPawn = null;
             try { if (System.IO.File.Exists(ReapplyFlagPath)) System.IO.File.Delete(ReapplyFlagPath); } catch { }
         }
