@@ -497,14 +497,16 @@ namespace PannyTrainer
                 lastLoadTry = DateTime.Now;
                 string name = (File.ReadAllText(flag) ?? "").Trim();
                 if (name.Length == 0) { File.Delete(flag); return; }
-                if (Find.GameInfo != null) return;   // 已在局内，等它退出再触发
+                // 注意：本移植版 Find.GameInfo 在主菜单直接 NRE（内部无 null 保护），
+                // 判「是否已在局内」要用 Verse.Current.Game。
+                if (Verse.Current.Game != null) return;
                 File.Delete(flag);
                 Log.Message("[PannyMechColonist] 主菜单读档：" + name);
                 SavedGameLoaderNow.LoadGameFromSaveFileNow(name);
             }
             catch (Exception e)
             {
-                Log.Warning("[PannyMechColonist] 主菜单读档失败：" + e.Message);
+                Log.Warning("[PannyMechColonist] 主菜单读档失败：" + e);
             }
         }
 
