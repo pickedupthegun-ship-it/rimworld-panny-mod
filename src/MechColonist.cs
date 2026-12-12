@@ -525,6 +525,11 @@ namespace PannyTrainer
         string testReport;
         string testJobAtStart;
         static readonly List<string> closedWindows = new List<string>();
+        // 自检独占：临时把其它殖民者的「施工」优先级清零，保证那堵墙只能由它来拆；
+        // 复查结束时按原值恢复。
+        readonly List<Pawn> mutedPawns = new List<Pawn>();
+        readonly List<int> mutedPrios = new List<int>();
+        string sawWorkJob;                 // 期间观察到的工作类任务（有就是硬证据）
         string testWorkOrder;      // 为验证「真能干活」而下达的采集指令说明
 
         // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729）。
@@ -596,6 +601,7 @@ namespace PannyTrainer
                     catch { }
                     if (now >= recheckAt && TicksElapsed() >= 1500) FinishTest();
                     else if (now >= hardDeadline) FinishTest();
+                    else SampleWorkJob();
                 }
             }
             catch (Exception e)
@@ -641,6 +647,8 @@ namespace PannyTrainer
             // 自己领活去干。这是「能工作」最硬的证据（比只看工作优先级可靠）。
             testWorkOrder = TryOrderWork(p);
             testReport += testWorkOrder + "\n";
+            sawWorkJob = null;
+            MuteOthers();
 
             recheckAt = DateTime.Now.AddSeconds(90);
             hardDeadline = DateTime.Now.AddSeconds(400);
@@ -654,6 +662,65 @@ namespace PannyTrainer
         {
             try { return Find.TickManager.TicksGame - ticksAtStart; }
             catch { return 0; }
+        }
+
+        // 每 2 秒采样一次：只要期间出现过工作类任务，就是「能干活」的硬证据。
+        void SampleWorkJob()
+        {
+            try
+            {
+                Pawn p = testPawn;
+                if (p == null || p.CurJob == null || p.CurJob.def == null) return;
+                string j = p.CurJob.def.defName;
+                if (j == "CutPlant" || j == "Harvest" || j == "Haul" || j == "Mine"
+                    || j.StartsWith("Clean") || j.StartsWith("DoBill") || j == "Sow"
+                    || j == "Repair" || j == "Deconstruct" || j.StartsWith("Construct"))
+                    sawWorkJob = j;
+            }
+            catch { }
+        }
+
+        // 独占：把其它殖民者的施工优先级临时清零，免得他们抢着把墙拆了、掩盖结果
+        void MuteOthers()
+        {
+            try
+            {
+                MuteRestore();
+                WorkTypeDef cons = WorkTypeDefOf.Construction;
+                if (cons == null || testPawn == null || testPawn.Map == null) return;
+                foreach (Pawn q in testPawn.Map.mapPawns.FreeColonistsSpawned)
+                {
+                    if (q == testPawn || q.workSettings == null) continue;
+                    try
+                    {
+                        mutedPawns.Add(q);
+                        mutedPrios.Add(q.workSettings.GetPriority(cons));
+                        q.workSettings.SetPriority(cons, 0);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        void MuteRestore()
+        {
+            try
+            {
+                WorkTypeDef cons = WorkTypeDefOf.Construction;
+                for (int i = 0; i < mutedPawns.Count; i++)
+                {
+                    try
+                    {
+                        if (mutedPawns[i] != null && mutedPawns[i].workSettings != null && cons != null)
+                            mutedPawns[i].workSettings.SetPriority(cons, mutedPrios[i]);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            mutedPawns.Clear();
+            mutedPrios.Clear();
         }
 
         static string TryOrderWork(Pawn p)
@@ -904,6 +971,8 @@ namespace PannyTrainer
                 try
                 {
                     sb.Append("90 秒后任务=").Append(JobLabel(p)).Append('\n');
+                sb.Append("期间观察到的工作任务=").Append(
+                    string.IsNullOrEmpty(sawWorkJob) ? "无" : sawWorkJob + " ✓").Append('\n');
                 }
                 catch { }
 
@@ -998,6 +1067,7 @@ namespace PannyTrainer
         {
             phase = 0;
             testPawn = null;
+            MuteRestore();
             try { if (File.Exists(FlagPath)) File.Delete(FlagPath); } catch { }
         }
 
