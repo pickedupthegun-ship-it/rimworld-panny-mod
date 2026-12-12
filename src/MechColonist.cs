@@ -1594,7 +1594,7 @@ namespace PannyTrainer
                 foreach (Map m in Find.Maps)
                     foreach (Pawn q in m.mapPawns.AllPawnsSpawned)
                     {
-                        if (q.def == null || q.def.defName != ColonistKindDefName) continue;
+                        if (q.def == null || q.def.defName != MechColonistUtil.ColonistKindDefName) continue;
                         col++;
                         sb.Append("+++ ").Append(q.LabelShort)
                           .Append(" IsColonist=").Append(q.IsColonist ? "✓" : "✗")
