@@ -283,7 +283,6 @@ namespace PannyTrainer
                         var lst = nf == null ? null : nf.GetValue(p.needs) as List<Need>;
                         if (lst != null) lst.RemoveAll(delegate (Need n) { return n is Need_Mood; });
                     }
-                    p.mindState.mentalBreaker.Reset();
                 }
                 catch { }
 
