@@ -754,7 +754,8 @@ namespace PannyTrainer
                     Thing tgt = null;
                     foreach (Designation dg in p.Map.designationManager.AllDesignations)
                     {
-                        if (dg.def == DesignationDefOf.Deconstruct && dg.target != null) { tgt = dg.target; break; }
+                        if (dg.def == DesignationDefOf.Deconstruct && dg.target.Thing != null)
+                        { tgt = dg.target.Thing; break; }
                     }
                     if (tgt == null) sb.Append("目标探测：找不到已标拆除的目标\n");
                     else
