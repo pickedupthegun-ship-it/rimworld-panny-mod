@@ -341,6 +341,15 @@ namespace PannyTrainer
             catch { __result = false; }
             return false;
         }
+
+        // 诊断：JobGiver_Work.TryIssueJobPackage 被调用了几次（只统计已转化小人）。
+        // 为 0 说明思考树根本没走到这个节点；不为 0 说明走到了但没活可派。
+        internal static int WorkGiverCalls;
+        static void JobGiverWorkCountPrefix(Pawn __0)
+        {
+            try { if (MechColonistUtil.IsMarked(__0)) WorkGiverCalls++; }
+            catch { }
+        }
     }
 
     [StaticConstructorOnStartup]
@@ -403,6 +412,15 @@ namespace PannyTrainer
                     harmony.Patch(satisfied, prefix: new HarmonyMethod(
                         AccessTools.Method(typeof(MechColonistPatches), "WorkModePrefix")));
                     ok++;
+                }
+
+                Type jgwT = AccessTools.TypeByName("RimWorld.JobGiver_Work");
+                MethodInfo jgwTry = jgwT == null ? null
+                    : AccessTools.Method(jgwT, "TryIssueJobPackage");
+                if (jgwTry != null)
+                {
+                    harmony.Patch(jgwTry, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "JobGiverWorkCountPrefix")));
                 }
 
                 Log.Message("[PannyMechColonist] 机械转殖民者补丁已注册 " + ok + "/" + total);
@@ -474,6 +492,7 @@ namespace PannyTrainer
             phase = 1;
             testReport = null;
             testPawn = null;
+            MechColonistPatches.WorkGiverCalls = 0;
             Map map = Find.CurrentMap;
             if (map == null) { WriteTest("无当前地图，测试中止。"); EndTest(); return; }
 
@@ -639,6 +658,19 @@ namespace PannyTrainer
                 }
                 sb.Append("workSettings=").Append(p.workSettings != null ? "存在 ✓" : "无 ✗")
                   .Append("（启用 ").Append(act).Append(" / 禁用 ").Append(dis).Append("）\n");
+                try
+                {
+                    if (p.workSettings != null)
+                    {
+                        int wn = 0, we = 0;
+                        try { wn = p.workSettings.WorkGiversInOrderNormal.Count; } catch { wn = -1; }
+                        try { we = p.workSettings.WorkGiversInOrderEmergency.Count; } catch { we = -1; }
+                        sb.Append("工作giver缓存=普通 ").Append(wn).Append(" 项 / 紧急 ").Append(we).Append(" 项")
+                          .Append("  EverWork=").Append(p.workSettings.EverWork ? "是" : "否").Append('\n');
+                    }
+                    sb.Append("JobGiver_Work 被调用次数=").Append(MechColonistPatches.WorkGiverCalls).Append('\n');
+                }
+                catch { }
 
                 try
                 {
