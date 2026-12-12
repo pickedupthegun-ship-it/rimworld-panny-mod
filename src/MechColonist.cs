@@ -66,16 +66,15 @@ namespace PannyTrainer
         }
 
         // 给 race 写入「全部工作类型」白名单；每个 race 只打一次。
+        // 注意：本移植版字段类型是 List<WorkTypeDef>（CI 实证 CS0029），不是字符串表。
         public static void EnsureRacePatched(ThingDef raceDef)
         {
             try
             {
                 if (raceDef == null || raceDef.race == null) return;
                 if (!patchedRaces.Add(raceDef.defName)) return;
-                var all = new List<string>();
-                foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
-                    all.Add(w.defName);
-                raceDef.race.mechEnabledWorkTypes = all;
+                raceDef.race.mechEnabledWorkTypes =
+                    new List<WorkTypeDef>(DefDatabase<WorkTypeDef>.AllDefsListForReading);
             }
             catch (Exception e)
             {
@@ -170,10 +169,23 @@ namespace PannyTrainer
         }
 
         // 已标记 → 不挂机械能量需求（不耗电、不自毁）。原参数名 nd（IL 实证）。
+        // 注意：本移植版 Pawn_NeedsTracker.pawn 是 private（CI 实证 CS1061）→ 反射取。
+        static FieldInfo trackerPawnField;
+        static Pawn TrackerPawn(Pawn_NeedsTracker t)
+        {
+            try
+            {
+                if (trackerPawnField == null)
+                    trackerPawnField = AccessTools.Field(typeof(Pawn_NeedsTracker), "pawn");
+                return trackerPawnField == null ? null : trackerPawnField.GetValue(t) as Pawn;
+            }
+            catch { return null; }
+        }
+
         static bool ShouldHaveNeedPrefix(Pawn_NeedsTracker __instance, NeedDef __0, ref bool __result)
         {
             if (__0 != null && __0.defName == "MechEnergy"
-                && __instance != null && MechColonistUtil.IsMarked(__instance.pawn))
+                && MechColonistUtil.IsMarked(TrackerPawn(__instance)))
             { __result = false; return false; }
             return true;
         }
@@ -240,7 +252,8 @@ namespace PannyTrainer
     {
         bool reapplyOnTick;
 
-        public MechColonistComponent(Game game) : base(game) { }
+        // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729），与 HealComponent 同款写法。
+        public MechColonistComponent(Game g) { }
 
         public override void LoadedGame()
         {
