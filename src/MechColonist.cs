@@ -239,6 +239,69 @@ namespace PannyTrainer
             return dn.StartsWith("Wolfein_Mechanoid", StringComparison.Ordinal);
         }
 
+        // ── 替换式转化：机械体 → 真正的沃芬人形殖民者 ──
+        // 为什么不改 RaceProperties（B117）：机械 body + intelligence=Humanlike 会让
+        // PawnRenderer 每帧 NRE（Exception drawing ...），打断 UIRoot_Play 绘制链，
+        // 表现是「所有人失去操控、界面消失」。要真正拿到殖民者身份（殖民者栏头像、
+        // 工作页、工作/战斗模式切换），只能换成一个 humanlike race 的实体。
+        public const string ColonistKindDefName = "Panny_WolfeinColonist";
+
+        public static Pawn ReplaceWithColonist(Pawn mech, out string reason)
+        {
+            reason = null;
+            try
+            {
+                if (mech == null || mech.Dead || !mech.Spawned) { reason = "目标无效/未落地"; return null; }
+                Map map = mech.Map;
+                IntVec3 cell = mech.Position;
+                Faction fac = Faction.OfPlayer;
+                PawnKindDef kind = DefDatabase<PawnKindDef>.GetNamedSilentFail(ColonistKindDefName);
+                if (kind == null || kind.race == null)
+                {
+                    reason = "缺少 PawnKindDef " + ColonistKindDefName +
+                        "（mod/Defs/MechColonist.xml 未部署，或 Wolfein_Race 未加载）";
+                    return null;
+                }
+                string oldLabel = mech.LabelShort;
+
+                // 先生成新殖民者，成功后再销毁机械（避免中途失败把单位弄丢）
+                Pawn np = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, fac));
+                if (np == null) { reason = "PawnGenerator 返回 null"; return null; }
+
+                // 继承名字，便于玩家认出「原来那台」
+                try { if (mech.Name != null) np.Name = mech.Name; } catch { }
+                // 继承年龄感/性别不改，技能按新生成
+
+                if (!GenPlace.TryPlaceThing(np, cell, map, ThingPlaceMode.Near))
+                {
+                    if (!GenPlace.TryPlaceThing(np, map.Center, map, ThingPlaceMode.Near))
+                    {
+                        np.Destroy(DestroyMode.Vanish);
+                        reason = "新殖民者无法落地";
+                        return null;
+                    }
+                }
+
+                // 让新殖民者立刻进殖民地名单
+                try { if (np.Faction != fac) np.SetFaction(fac, null); } catch { }
+                try { if (!map.mapPawns.AllPawnsSpawned.Contains(np)) map.mapPawns.RegisterPawn(np); } catch { }
+
+                // 销毁原机械
+                try { mech.Destroy(DestroyMode.Vanish); }
+                catch { try { mech.Kill(null); } catch { } }
+
+                try { Find.ColonistBar.MarkColonistsDirty(); } catch { }
+                Log.Message("[PannyMechColonist] 替换成功：" + oldLabel + " → " +
+                    (np.Name != null ? np.Name.ToString() : np.LabelShort) + "（" + kind.defName + "）");
+                return np;
+            }
+            catch (Exception e)
+            {
+                reason = e.GetType().Name + ": " + e.Message;
+                return null;
+            }
+        }
+
         /// 把一个机械体转成殖民者。全部步骤都在 try/catch 里，失败返回原因，绝不抛。
         public static bool Convert(Pawn p, out string reason)
         {
@@ -1580,13 +1643,14 @@ namespace PannyTrainer
             {
                 // 只转沃芬（用户需求）；别家 mod 的机械不碰——实测会引发思想系统灾难
                 if (!MechColonistUtil.IsConvertAllowedRace(p)) { skipped++; continue; }
+                // 替换式：机械 → 真正的沃芬人形殖民者
                 string r;
-                if (MechColonistUtil.Convert(p, out r)) n++;
-                else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
+                if (MechColonistUtil.ReplaceWithColonist(p, out r) != null) n++;
+                else { f++; Log.Warning("[PannyMechColonist] 替换失败 " + p.LabelShort + "：" + r); }
             }
-            Log.Message("[PannyMechColonist] 全图转化：成功 " + n + " 台，失败 " + f +
+            Log.Message("[PannyMechColonist] 全图替换：成功 " + n + " 台，失败 " + f +
                 "，跳过非沃芬机械 " + skipped + " 台。");
-            Messages.Message("潘妮：已把 " + n + " 台沃芬机械转化为可操控殖民者" +
+            Messages.Message("潘妮：已把 " + n + " 台沃芬机械替换为殖民者" +
                 (skipped > 0 ? "（另有 " + skipped + " 台其它种族机械未处理）" : "") + "。",
                 MessageTypeDefOf.TaskCompletion, false);
         }
@@ -1610,10 +1674,10 @@ namespace PannyTrainer
                     continue;
                 }
                 string r;
-                if (MechColonistUtil.Convert(p, out r)) n++;
-                else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
+                if (MechColonistUtil.ReplaceWithColonist(p, out r) != null) n++;
+                else { f++; Log.Warning("[PannyMechColonist] 替换失败 " + p.LabelShort + "：" + r); }
             }
-            Log.Message("[PannyMechColonist] 选中转化：成功 " + n + " 台，失败 " + f +
+            Log.Message("[PannyMechColonist] 选中替换：成功 " + n + " 台，失败 " + f +
                 "，跳过 " + skipped + " 台。");
         }
 

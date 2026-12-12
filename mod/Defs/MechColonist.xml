@@ -17,4 +17,17 @@
     </stages>
   </HediffDef>
 
+  <!-- 「机械体 → 沃芬殖民者」替换式转化用的 PawnKind。
+       沃芬 mod 里只有抽象基类（Wolfein_PawnBase），没有可直接生成的实体 kind，
+       所以这里继承它、指定玩家派系，生成出来的就是真正的人形沃芬殖民者
+       （有头像、工作页、工作/战斗模式切换）。
+       机械身体 + intelligence=Humanlike 会让 PawnRenderer 每帧崩（B117），
+       所以「真正的殖民者」只能靠换成这个 humanlike race 来实现。 -->
+  <PawnKindDef ParentName="Wolfein_PawnBase">
+    <defName>Panny_WolfeinColonist</defName>
+    <label>沃芬殖民者</label>
+    <defaultFactionType>PlayerColony</defaultFactionType>
+    <fixedGender>Female</fixedGender>
+  </PawnKindDef>
+
 </Defs>
