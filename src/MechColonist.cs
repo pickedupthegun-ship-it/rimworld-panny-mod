@@ -449,9 +449,23 @@ namespace PannyTrainer
                     catch (Exception e) { stillOff.Add(w.defName + "(异常:" + e.GetType().Name + ")"); }
                 }
 
-                // ── 4. 技能：本移植版 Pawn_SkillTracker 给所有记录建满（实测 12 项）
-                if (p.skills == null) p.skills = new Pawn_SkillTracker(p);
-                try { p.skills.DirtyAptitudes(); } catch { }
+                // ── 4. 技能：**绝对不要给机械建 Pawn_SkillTracker** ⚠
+                //    机械的战力走 race.mechFixedSkillLevel，本来没有技能表；
+                //    一旦建出来，Pawn.TickInterval → SkillsTickInterval → SkillRecord.Interval
+                //    就会被各种 mod 的补丁（VEF 基因、Ariandel、SRA 等）访问
+                //    pawn.genes / pawn.story，而机械没有这些组件 → 每 200 tick 一条
+                //    「Exception ticking Wolfein_Mechanoid_*: NullReferenceException
+                //     at RimWorld.SkillRecord.Interval」。
+                //    实测确认后移除（12-13 01:06 日志里 2000 条）。
+                if (p.skills != null)
+                {
+                    try
+                    {
+                        var sf = AccessTools.Field(typeof(Pawn), "skills");
+                        if (sf != null && !sf.IsInitOnly) sf.SetValue(p, null);
+                    }
+                    catch { }
+                }
 
                 // ── 5. 需求：intelligence 变了，让它按新人形身份重算需求表
                 try { if (p.needs != null) p.needs.AddOrRemoveNeedsAsAppropriate(); } catch { }
