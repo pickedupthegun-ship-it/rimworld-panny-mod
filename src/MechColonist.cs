@@ -134,6 +134,18 @@ namespace PannyTrainer
                 foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
                     p.workSettings.SetPriority(w, 3);
 
+                // 诊断：把仍被禁用（SetPriority 被拒）的工作类型记进日志，便于定位剩余限制来源。
+                try
+                {
+                    var stillOff = new List<string>();
+                    foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
+                        if (p.workSettings.GetPriority(w) == 0) stillOff.Add(w.defName);
+                    if (stillOff.Count > 0)
+                        Log.Warning("[PannyMechColonist] " + p.LabelShort + " 仍有 " + stillOff.Count +
+                            " 项工作被禁用：" + string.Join(", ", stillOff.ToArray()));
+                }
+                catch { }
+
                 if (p.skills == null) p.skills = new Pawn_SkillTracker(p);
                 p.skills.DirtyAptitudes();
 
