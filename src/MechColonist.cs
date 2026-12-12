@@ -232,16 +232,33 @@ namespace PannyTrainer
         }
     }
 
-    // 读档时重建 race 白名单补丁。由 HealBoot.AddComponent 挂载。
+    // 读档/新开局后重建 race 白名单补丁（def 修改不随存档持久）。由 HealBoot.AddComponent 挂载。
+    // 注意：本移植版 GameComponent 的钩子叫 LoadedGame / StartedNewGame，
+    // 没有 vanilla 的 GameComponentLoaded（CI 实证 CS0115）；且 LoadedGame 时机偏早，
+    // 统一推迟到第一个 GameComponentTick 执行。
     public class MechColonistComponent : GameComponent
     {
+        bool reapplyOnTick;
+
         public MechColonistComponent(Game game) : base(game) { }
 
-        public override void GameComponentLoaded()
+        public override void LoadedGame()
         {
+            reapplyOnTick = true;   // 保险：等地图/小人就位后的第一个 tick 再重建
+        }
+
+        public override void StartedNewGame()
+        {
+            reapplyOnTick = true;
+        }
+
+        public override void GameComponentTick()
+        {
+            if (!reapplyOnTick) return;
+            reapplyOnTick = false;
             int n = MechColonistUtil.ReapplyRacePatches();
             if (n > 0)
-                Log.Message("[PannyMechColonist] 读档重建 race 工作白名单，涉及 " + n + " 台已转化机械。");
+                Log.Message("[PannyMechColonist] 重建 race 工作白名单，涉及 " + n + " 台已转化机械。");
         }
     }
 
