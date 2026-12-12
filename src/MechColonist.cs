@@ -476,6 +476,7 @@ namespace PannyTrainer
         Pawn testPawn;
         string testReport;
         string testJobAtStart;
+        static readonly List<string> closedWindows = new List<string>();
         string testWorkOrder;      // 为验证「真能干活」而下达的采集指令说明
 
         // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729）。
@@ -520,7 +521,23 @@ namespace PannyTrainer
                     try
                     {
                         if (Find.WindowStack != null && Find.WindowStack.WindowsForcePause)
-                            Find.WindowStack.TryRemoveAssignableFromType(typeof(Dialog_Debug), false);
+                        {
+                            // 关掉所有「强制暂停」窗口。quicktest 进图后 Debug log /
+                            // 各种错误弹窗会把 TickManager 按死，TicksGame 一格不动。
+                            var wins = new List<Window>();
+                            for (int i = 0; i < Find.WindowStack.Windows.Count; i++)
+                                wins.Add(Find.WindowStack.Windows[i]);
+                            foreach (Window w in wins)
+                            {
+                                try
+                                {
+                                    if (w == null || !w.forcePause) continue;
+                                    closedWindows.Add(w.GetType().Name);
+                                    w.Close(false);
+                                }
+                                catch { }
+                            }
+                        }
                     }
                     catch { }
                     try
@@ -695,6 +712,8 @@ namespace PannyTrainer
                       .Append("  暂停=").Append(Find.TickManager.Paused ? "是" : "否")
                       .Append("  强制暂停=").Append(Find.TickManager.ForcePaused ? "是" : "否")
                       .Append("  窗口数=").Append(fpCount).Append('\n');
+                    if (closedWindows.Count > 0)
+                        sb.Append("已关闭强制暂停窗口=").Append(string.Join(", ", closedWindows.ToArray())).Append('\n');
                 }
                 catch { }
                 sb.Append("殖民标记=").Append(MechColonistUtil.IsMarked(p) ? "有 ✓" : "无 ✗").Append('\n');
