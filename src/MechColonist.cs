@@ -205,6 +205,18 @@ namespace PannyTrainer
             return p != null && p.RaceProps != null && p.RaceProps.IsMechanoid;
         }
 
+        // 允许转化的种族白名单：默认只放行沃芬机械。
+        // 事故（12-12 23:35）：用户点「全图机械体转殖民者」时，把别家 mod 的
+        // KT_Drone_Ghost（13 台）、Milian_Mechanoid_KnightII 等一起转成人形，
+        // 这些 race 没有正常人类背景/特质，思想系统每帧 NRE → 游戏 1 帧。
+        // 想支持别的种族必须先单独测过再加进这里。
+        public static bool IsConvertAllowedRace(Pawn p)
+        {
+            if (p == null || p.def == null) return false;
+            string dn = p.def.defName;
+            return dn.StartsWith("Wolfein_Mechanoid", StringComparison.Ordinal);
+        }
+
         /// 把一个机械体转成殖民者。全部步骤都在 try/catch 里，失败返回原因，绝不抛。
         public static bool Convert(Pawn p, out string reason)
         {
@@ -260,8 +272,20 @@ namespace PannyTrainer
 
                 // ── 5. 需求：intelligence 变了，让它按新人形身份重算需求表
                 try { if (p.needs != null) p.needs.AddOrRemoveNeedsAsAppropriate(); } catch { }
-                // 再把各 mod 按「机械单位」身份塞进来的供电/冷却需求摘掉
+                // 再把各 mod 按「机械单位」身份塞进来的供电/冷却/情绪需求摘掉
                 StripMechOnlyNeeds(p);
+                // 情绪需求可能已被 NeedsTracker 提前建好，这里再强制清一次
+                try
+                {
+                    if (p.needs != null && p.needs.mood != null)
+                    {
+                        var nf = AccessTools.Field(typeof(Pawn_NeedsTracker), "needs");
+                        var lst = nf == null ? null : nf.GetValue(p.needs) as List<Need>;
+                        if (lst != null) lst.RemoveAll(delegate (Need n) { return n is Need_Mood; });
+                    }
+                    p.mindState.mentalBreaker.Reset();
+                }
+                catch { }
 
                 // ── 6. 名字
                 TryGiveHumanName(p);
@@ -331,6 +355,7 @@ namespace PannyTrainer
         static readonly string[] MechOnlyNeeds =
         {
             "MechEnergy",              // 原版机械能量（耗尽会自毁）
+            "Mood",                    // 情绪：会拉起思想/意识形态/警报整条链路（见 B114 事故）
         };
 
         public static bool IsMechOnlyNeed(NeedDef nd)
@@ -455,6 +480,18 @@ namespace PannyTrainer
             return !MechColonistUtil.IsMarked(HandlerPawn(__instance));
         }
 
+        // 已转化 → 一律不产生「思想」（情绪/意识形态/服装/环境等全部 situational thoughts）。
+        // 事故背景（12-12 23:35，用户存档）：批量转化把别家 mod 的无人机也变成了人形，
+        // Alert_Thought.GetReport() → ThoughtUtility.CanGetThought 对这些没有正常
+        // 背景/特质的机械每帧抛 NullReferenceException，警报系统每帧重算 →
+        // 游戏被刷到 1 帧、日志 10 分钟涨到 876 MB。这是最外层的闸：
+        // 已转化机械直接判「拿不到任何思想」，从源头断掉整条情绪/思想/警报链路。
+        static bool CanGetThoughtPrefix(Pawn __0, ref bool __result)
+        {
+            if (MechColonistUtil.IsMarked(__0)) { __result = false; return false; }
+            return true;
+        }
+
         // 已转化 → 允许征召。IL 实证 CanDraftMech 在「无统御者」时返回 false
         // （004d brfalse → 009a），而转化机械没有机械师 → 不可征召 → 用户无法
         // 指挥它作战。放行后本移植版原生的机械征召链路（PawnColumnWorker_DraftMech、
@@ -530,7 +567,7 @@ namespace PannyTrainer
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
-                int total = 9;
+                int total = 10;
 
                 Type pawnT = FindType("Verse.Pawn");
                 MethodInfo raceProps = pawnT == null ? null
@@ -629,6 +666,15 @@ namespace PannyTrainer
                 {
                     harmony.Patch(canDraft, prefix: new HarmonyMethod(
                         AccessTools.Method(typeof(MechColonistPatches), "CanDraftMechPrefix")));
+                    ok++;
+                }
+
+                Type tuT = FindType("RimWorld.ThoughtUtility");
+                MethodInfo cgt = tuT == null ? null : AccessTools.Method(tuT, "CanGetThought");
+                if (cgt != null)
+                {
+                    harmony.Patch(cgt, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "CanGetThoughtPrefix")));
                     ok++;
                 }
 
@@ -1498,15 +1544,19 @@ namespace PannyTrainer
             var tmp = new List<Pawn>();
             foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
                 if (MechColonistUtil.IsMech(p) && !MechColonistUtil.IsMarked(p)) tmp.Add(p);
-            int n = 0, f = 0;
+            int n = 0, f = 0, skipped = 0;
             foreach (Pawn p in tmp)
             {
+                // 只转沃芬（用户需求）；别家 mod 的机械不碰——实测会引发思想系统灾难
+                if (!MechColonistUtil.IsConvertAllowedRace(p)) { skipped++; continue; }
                 string r;
                 if (MechColonistUtil.Convert(p, out r)) n++;
                 else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
             }
-            Log.Message("[PannyMechColonist] 全图转化：成功 " + n + " 台，失败 " + f + "。");
-            Messages.Message("潘妮：已把 " + n + " 台机械体转化为可操控殖民者（失败 " + f + "）。",
+            Log.Message("[PannyMechColonist] 全图转化：成功 " + n + " 台，失败 " + f +
+                "，跳过非沃芬机械 " + skipped + " 台。");
+            Messages.Message("潘妮：已把 " + n + " 台沃芬机械转化为可操控殖民者" +
+                (skipped > 0 ? "（另有 " + skipped + " 台其它种族机械未处理）" : "") + "。",
                 MessageTypeDefOf.TaskCompletion, false);
         }
 
@@ -1516,16 +1566,24 @@ namespace PannyTrainer
             var sel = Find.Selector.SelectedObjects;
             var tmp = new List<object>(sel.Count);
             for (int i = 0; i < sel.Count; i++) tmp.Add(sel[i]);
-            int n = 0, f = 0;
+            int n = 0, f = 0, skipped = 0;
             foreach (object o in tmp)
             {
                 Pawn p = o as Pawn;
                 if (p == null || !MechColonistUtil.IsMech(p)) continue;
+                if (!MechColonistUtil.IsConvertAllowedRace(p))
+                {
+                    skipped++;
+                    Log.Warning("[PannyMechColonist] 跳过非沃芬机械：" + p.LabelShort +
+                        "（" + p.def.defName + "）");
+                    continue;
+                }
                 string r;
                 if (MechColonistUtil.Convert(p, out r)) n++;
                 else { f++; Log.Warning("[PannyMechColonist] 转化失败 " + p.LabelShort + "：" + r); }
             }
-            Log.Message("[PannyMechColonist] 选中转化：成功 " + n + " 台，失败 " + f + "。");
+            Log.Message("[PannyMechColonist] 选中转化：成功 " + n + " 台，失败 " + f +
+                "，跳过 " + skipped + " 台。");
         }
 
         // 按种类生成并转化。退化成若干个「void 无参」扁平条目，
