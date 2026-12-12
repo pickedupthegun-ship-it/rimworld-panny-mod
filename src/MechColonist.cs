@@ -392,9 +392,18 @@ namespace PannyTrainer
                     if (p.CurJob != null)
                     {
                         job = p.CurJob.def.defName;
-                        string jl = null;
-                        try { jl = p.CurJob.LoadedJobString; } catch { }
-                        if (!string.IsNullOrEmpty(jl)) job += "（" + jl + "）";
+                        string jd = null;
+                        try
+                        {
+                            if (p.jobs != null)
+                            {
+                                FieldInfo cd = AccessTools.Field(p.jobs.GetType(), "curDriver");
+                                object drv = cd != null ? cd.GetValue(p.jobs) : null;
+                                if (drv != null) jd = drv.GetType().Name;
+                            }
+                        }
+                        catch { }
+                        if (!string.IsNullOrEmpty(jd)) job += " / " + jd;
                     }
                 }
                 catch { }
