@@ -502,7 +502,13 @@ namespace PannyTrainer
                 if (Verse.Current.Game != null) return;
                 File.Delete(flag);
                 Log.Message("[PannyMechColonist] 主菜单读档：" + name);
-                SavedGameLoaderNow.LoadGameFromSaveFileNow(name);
+                // 必须走 LongEventHandler（与原版「继续游戏」按钮同流程）：
+                // 直接调 LoadGameFromSaveFileNow 会在 post-long-event 阶段 NRE，
+                // 游戏退回主菜单（实测 22:40）。
+                LongEventHandler.QueueLongEvent(delegate
+                {
+                    SavedGameLoaderNow.LoadGameFromSaveFileNow(name);
+                }, "LoadingLongEvent", true, null);
             }
             catch (Exception e)
             {
@@ -688,8 +694,10 @@ namespace PannyTrainer
                 {
                     reapplyPending = false;
                     int n = MechColonistUtil.ReapplyForLoadedPawns();
-                    Log.Message("[PannyMechColonist] 读档重建检查：发现已转化机械 " + n + " 台，克隆表=" +
-                        MechColonistUtil.CloneKeySummary());
+                    int mapN = 0;
+                    try { mapN = Find.Maps.Count; } catch { }
+                    Log.Message("[PannyMechColonist] 读档重建检查：地图 " + mapN + " 张，已转化机械 " + n +
+                        " 台，克隆表=" + MechColonistUtil.CloneKeySummary());
                 }
 
                 DateTime now = DateTime.Now;
