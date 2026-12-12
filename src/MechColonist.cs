@@ -283,6 +283,7 @@ namespace PannyTrainer
         DateTime lastScan;
         Pawn testPawn;
         string testReport;
+        string testJobAtStart;
 
         // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729），与 HealComponent 同款写法。
         public MechColonistComponent(Game g) { }
@@ -361,7 +362,8 @@ namespace PannyTrainer
                 return;
             }
             string r;
-            Pawn p = DebugActionsMechColonist.SpawnAndConvert(kind, out r);
+            // 走真实路径：按 PawnKind 的默认派系（沃芬敌对）生成，再转化。
+            Pawn p = DebugActionsMechColonist.SpawnAndConvert(kind, out r, false);
             if (p == null)
             {
                 WriteTest("生成+转化失败：" + r);
@@ -369,7 +371,8 @@ namespace PannyTrainer
                 return;
             }
             testPawn = p;
-            testReport = "kind=" + kind.defName + " 转化回执=" + (r ?? "OK") + "\n";
+            testJobAtStart = JobLabel(p);
+            testReport = "kind=" + kind.defName + "（默认派系生成）转化回执=" + (r ?? "OK") + "\n";
             try
             {
                 if (Find.TickManager != null) Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
@@ -415,28 +418,14 @@ namespace PannyTrainer
                 catch { }
                 sb.Append("技能记录=").Append(skillCount >= 0 ? skillCount + " 个" :
                     (p.skills != null ? "有（数量未知）" : "无 ✗")).Append('\n');
-                string job = "(无当前工作)";
+                string job = JobLabel(p);
+                sb.Append("转化瞬间任务=").Append(testJobAtStart ?? "?").Append('\n');
+                sb.Append("30 秒后任务=").Append(job).Append('\n');
                 try
                 {
-                    if (p.CurJob != null)
-                    {
-                        job = p.CurJob.def.defName;
-                        string jd = null;
-                        try
-                        {
-                            if (p.jobs != null)
-                            {
-                                FieldInfo cd = AccessTools.Field(p.jobs.GetType(), "curDriver");
-                                object drv = cd != null ? cd.GetValue(p.jobs) : null;
-                                if (drv != null) jd = drv.GetType().Name;
-                            }
-                        }
-                        catch { }
-                        if (!string.IsNullOrEmpty(jd)) job += " / " + jd;
-                    }
+                    sb.Append("在自由殖民者列表=").Append(p.Map.mapPawns.FreeColonists.Contains(p) ? "是 ✓" : "否 ✗").Append('\n');
                 }
                 catch { }
-                sb.Append("当前任务=").Append(job).Append('\n');
                 sb.Append("玩家控制判定=").Append(p.IsPlayerControlled ? "是 ✓" : "否 ✗").Append('\n');
                 try
                 {
@@ -468,6 +457,27 @@ namespace PannyTrainer
         {
             try { System.IO.File.WriteAllText(TestResultPath, text, System.Text.Encoding.UTF8); }
             catch (Exception e) { Log.Warning("[PannyMechColonist] 写结果失败：" + e.Message); }
+        }
+
+        static string JobLabel(Pawn p)
+        {
+            try
+            {
+                if (p == null || p.CurJob == null) return "(无当前工作)";
+                string s = p.CurJob.def.defName;
+                try
+                {
+                    if (p.jobs != null)
+                    {
+                        FieldInfo cd = AccessTools.Field(p.jobs.GetType(), "curDriver");
+                        object drv = cd != null ? cd.GetValue(p.jobs) : null;
+                        if (drv != null) s += " / " + drv.GetType().Name;
+                    }
+                }
+                catch { }
+                return s;
+            }
+            catch { return "(读取失败)"; }
         }
     }
 
@@ -541,12 +551,16 @@ namespace PannyTrainer
         }
 
         // 生成一台机械并立即转化。成功返回 pawn，失败返回 null + 原因。
-        public static Pawn SpawnAndConvert(PawnKindDef kind, out string reason)
+        // forcePlayerFaction=false 时走「敌对派系生成 → 转化」这条真实路径（SetFaction+RegisterPawn），
+        // 这正是用户实际遇到的场景（调试菜单生成的是沃芬敌对派系机械）。
+        public static Pawn SpawnAndConvert(PawnKindDef kind, out string reason, bool forcePlayerFaction = true)
         {
             reason = null;
             try
             {
-                Pawn p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, Faction.OfPlayer));
+                Pawn p = forcePlayerFaction
+                    ? PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, Faction.OfPlayer))
+                    : PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind));
                 Map map = Find.CurrentMap;
                 if (map == null) { reason = "无当前地图"; return null; }
                 // TryPlaceThing(Near) 自带可走格与就近回退（本移植版没有 TryFindNewVisitorCell）
