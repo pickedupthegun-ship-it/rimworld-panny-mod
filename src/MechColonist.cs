@@ -513,13 +513,24 @@ namespace PannyTrainer
                 }
                 if (phase == 1)
                 {
-                    // quicktest 读档后会被多处逻辑再次暂停（弹窗/事件），
-                    // 时间不走 → 小人根本没有思考机会。这里持续把速度拉回正常。
+                    // quicktest 进图后 Debug log 窗口会自动弹出（本整合包有成百上千条
+                    // Config error），它是「强制暂停窗口」：实测即便把 CurTimeSpeed 设成
+                    // Normal，Paused 依旧为 true、TicksGame 一格不动，之前所有「不干活」
+                    // 的结论都是这个假象造成的。这里把它关掉并解除暂停。
                     try
                     {
-                        if (Find.TickManager != null
-                            && Find.TickManager.CurTimeSpeed == TimeSpeed.Paused)
-                            Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+                        if (Find.WindowStack != null)
+                        {
+                            var fp = Find.WindowStack.WindowsForcePause;
+                            if (fp != null && fp.Count > 0)
+                                Find.WindowStack.TryRemoveAssignableFromType(typeof(Dialog_Debug), false);
+                        }
+                    }
+                    catch { }
+                    try
+                    {
+                        TickManager tm = Find.TickManager;
+                        if (tm != null && tm.Paused) tm.TogglePaused();
                     }
                     catch { }
                     if (now >= recheckAt) FinishTest();
@@ -681,9 +692,13 @@ namespace PannyTrainer
                 try
                 {
                     int now2 = Find.TickManager.TicksGame;
+                    int fpCount = -1;
+                    try { fpCount = Find.WindowStack.WindowsForcePause.Count; } catch { }
                     sb.Append("测试期间游戏推进 tick=").Append(now2 - ticksAtStart)
                       .Append("  当前速度=").Append(Find.TickManager.CurTimeSpeed)
-                      .Append("  暂停=").Append(Find.TickManager.Paused ? "是" : "否").Append('\n');
+                      .Append("  暂停=").Append(Find.TickManager.Paused ? "是" : "否")
+                      .Append("  强制暂停=").Append(Find.TickManager.ForcePaused ? "是" : "否")
+                      .Append("  强制暂停窗口数=").Append(fpCount).Append('\n');
                 }
                 catch { }
                 sb.Append("殖民标记=").Append(MechColonistUtil.IsMarked(p) ? "有 ✓" : "无 ✗").Append('\n');
