@@ -693,6 +693,7 @@ namespace PannyTrainer
             // 自己领活去干。这是「能工作」最硬的证据（比只看工作优先级可靠）。
             testWorkOrder = TryOrderWork(p);
             testReport += testWorkOrder + "\n";
+            testReport += TryBuildDebugMenu() + "\n";
             sawWorkJob = null;
             MuteOthers();
 
@@ -767,6 +768,24 @@ namespace PannyTrainer
             catch { }
             mutedPawns.Clear();
             mutedPrios.Clear();
+        }
+
+        // 真实构造一次「调试操作菜单 → 动作」页，验证整张菜单能不能建起来。
+        // 之前返回 IEnumerable<DebugActionNode> 的 [DebugAction] 会让
+        // Dialog_Debug 构造时抛异常 → 整页登记失败 → 玩家点按钮毫无反应，
+        // 这里就是那道回归测试。
+        static string TryBuildDebugMenu()
+        {
+            try
+            {
+                var w = new Dialog_Debug(DebugTabMenuDefOf.Actions);
+                try { w.Close(false); } catch { }
+                return "调试菜单（动作页）构建=成功 ✓";
+            }
+            catch (Exception e)
+            {
+                return "调试菜单（动作页）构建=失败 ✗ " + e.GetType().Name + ": " + e.Message;
+            }
         }
 
         static string TryOrderWork(Pawn p)
@@ -1151,6 +1170,17 @@ namespace PannyTrainer
     // 调试菜单入口（游戏反射扫描 [DebugAction] 自动生成菜单项；标签直接用中文）。
     public static class DebugActionsMechColonist
     {
+        // ⚠ 这里所有 [DebugAction] 方法都必须是「void + 无参数」。
+        // 千万不要写返回 IEnumerable<DebugActionNode> 的子菜单：本整合包里
+        // DevInYourLanguage 会 transpile LudeonTK.DebugTabMenu_Actions.GenerateCacheForMethod，
+        // 返回 IEnumerable 的方法会走 System.Delegate.CreateDelegate 分支，
+        // 在该改写后签名对不上，直接抛
+        //   ArgumentException: Cannot bind to the target method because its signature
+        //   is not compatible with that of the delegate type.
+        // 而 BuildTab 是一次性构建：一抛异常整张「动作」标签页就不会被登记，
+        // 之后点调试按钮就是 KeyNotFoundException: 'Actions' —— 菜单彻底打不开。
+        // （已实测踩过，见调研_机械体转殖民者_2026-12-12.md 第九节）
+
         [DebugAction("Pawns", "全图机械体转殖民者")]
         public static void ConvertAllMechs()
         {
@@ -1189,23 +1219,54 @@ namespace PannyTrainer
             Log.Message("[PannyMechColonist] 选中转化：成功 " + n + " 台，失败 " + f + "。");
         }
 
-        // 返回 IEnumerable<DebugActionNode> 的 [DebugAction] 会自动变成子菜单
-        // （GenerateCacheForMethod 的 childGetter 分支，IL 实证）。
-        [DebugAction("Pawns", "生成机械殖民者...")]
-        public static IEnumerable<DebugActionNode> SpawnMechColonistMenu()
+        // 按种类生成并转化。退化成若干个「void 无参」扁平条目，
+        // 不再用 IEnumerable<DebugActionNode> 子菜单（会破坏整张调试菜单，见文件上方注释）。
+        static void SpawnKindConverted(string kindDefName)
         {
-            foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
+            try
             {
-                if (k.race == null || k.race.race == null || !k.race.race.IsMechanoid) continue;
-                PawnKindDef kind = k;
-                string label = null;
-                try { label = kind.LabelCap; } catch { }
-                if (string.IsNullOrEmpty(label)) label = kind.defName;
-                yield return new DebugActionNode(label, DebugActionType.Action, delegate
+                PawnKindDef kind = DefDatabase<PawnKindDef>.GetNamedSilentFail(kindDefName);
+                if (kind == null)
                 {
-                    SpawnOne(kind);
-                }, null);
+                    // 退路：按前缀找第一个机械 kind，避免版本差异导致条目失效
+                    foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
+                    {
+                        if (k.race == null || k.race.race == null || !k.race.race.IsMechanoid) continue;
+                        if (k.defName.StartsWith("Wolfein_Mechanoid")) { kind = k; break; }
+                    }
+                }
+                if (kind == null) { Log.Warning("[PannyMechColonist] 找不到 " + kindDefName); return; }
+                SpawnOne(kind);
             }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] 生成 " + kindDefName + " 失败：" + e.Message);
+            }
+        }
+
+        [DebugAction("Pawns", "生成沃芬民用机械殖民者")]
+        public static void SpawnWolfeinCivil() { SpawnKindConverted("Wolfein_Mechanoid_CivilBase"); }
+
+        [DebugAction("Pawns", "生成沃芬无人机殖民者")]
+        public static void SpawnWolfeinDrone() { SpawnKindConverted("Wolfein_Mechanoid_DroneArmed"); }
+
+        [DebugAction("Pawns", "生成沃芬军用机械殖民者")]
+        public static void SpawnWolfeinMilitary() { SpawnKindConverted("Wolfein_Mechanoid_MilitaryA"); }
+
+        [DebugAction("Pawns", "生成机械殖民者（任选一台机械）")]
+        public static void SpawnAnyMech()
+        {
+            try
+            {
+                foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
+                {
+                    if (k.race == null || k.race.race == null || !k.race.race.IsMechanoid) continue;
+                    SpawnOne(k);
+                    return;
+                }
+                Log.Warning("[PannyMechColonist] 没有任何机械 PawnKindDef。");
+            }
+            catch (Exception e) { Log.Warning("[PannyMechColonist] 生成失败：" + e.Message); }
         }
 
         static void SpawnOne(PawnKindDef kind)
