@@ -271,7 +271,6 @@ namespace PannyTrainer
                         try
                         {
                             if (p.mechanitor == null) p.mechanitor = new Pawn_MechanitorTracker(p);
-                            p.mechanitor.Notify_ControlGroupAmountMayChanged();
                         }
                         catch (Exception e)
                         {
@@ -314,7 +313,9 @@ namespace PannyTrainer
                             mech.relations.AddDirectRelation(PawnRelationDefOf.Overseer, mec);
                     }
                     catch { }
-                    try { mec.mechanitor.AssignPawnControlGroup(mech, 0); n++; }
+                    // 第二参是 MechWorkModeDef（不是组号）：直接给它「工作模式」，
+                    // 玩家之后还能在 UI 里切战斗/护卫/充电
+                    try { mec.mechanitor.AssignPawnControlGroup(mech, MechWorkModeDefOf.Work); n++; }
                     catch (Exception e)
                     {
                         Log.Warning("[PannyMechColonist] 编组失败 " + mech.LabelShort + "：" + e.Message);
