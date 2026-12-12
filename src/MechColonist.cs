@@ -1036,8 +1036,11 @@ namespace PannyTrainer
                     string jd = (p.CurJob != null && p.CurJob.def != null) ? p.CurJob.def.defName : null;
                     bool work = jd != null && (jd == "CutPlant" || jd == "Harvest" || jd == "Haul"
                         || jd == "Mine" || jd.StartsWith("Clean") || jd.StartsWith("DoBill")
-                        || jd == "Sow" || jd == "Repair");
-                    sb.Append("领到实际工作=").Append(work ? "是 ✓（" + jd + "）" : "否（仍在闲逛）").Append('\n');
+                        || jd == "Sow" || jd == "Repair" || jd == "Deconstruct" || jd.StartsWith("Construct"));
+                    // 结论以「期间是否真的干过活」为准：活干完了当前任务当然已经变回闲逛，
+                    // 只看到达终点那一刻的任务会误判成「不能干活」。
+                    bool everWorked = work || !string.IsNullOrEmpty(sawWorkJob);
+                    sb.Append("能否自主干活=").Append(everWorked ? "是 ✓" : "否 ✗").Append('\n');
                 }
                 try { sb.Append("玩家控制判定=").Append(p.IsPlayerControlled ? "是 ✓" : "否 ✗").Append('\n'); } catch { }
                 try
