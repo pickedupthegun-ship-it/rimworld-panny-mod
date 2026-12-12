@@ -235,14 +235,13 @@ namespace PannyTrainer
                 bool wasSpawned = p.Spawned;
                 Map map = p.Map ?? Find.CurrentMap;
 
-                // ── 1. 先打标记：这样接下来的 SetFaction 触发
-                //    PawnComponentsUtility.AddAndRemoveDynamicComponents 时，
-                //    RaceProps 已经是 Humanlike，游戏会自己把殖民者该有的组件补齐。
-                if (!p.health.hediffSet.HasHediff(def)) p.health.AddHediff(def);
-                if (CloneFor(p.def) == null) { reason = "race 克隆失败"; return false; }
-                try { p.Notify_DisabledWorkTypesChanged(); } catch { }
-
-                // ── 2. 转阵营（1.7 这条路会自动补 workSettings 等组件）
+                // ── 1. 先转阵营（此刻它还是「机械」身份：RaceProps 未克隆、未打标记，
+                //    所以 PawnComponentsUtility.AddAndRemoveDynamicComponents 不会给它建
+                //    衣物/发型/意识形态等人类专属组件）。
+                //    ⚠ 顺序不能反：若先打标记再 SetFaction，游戏会按 Humanlike 建出
+                //    apparel/style/ideo，而机械身体渲染不了这些 → 每帧
+                //    「Exception drawing Wolfein_...」把 UIRoot_Play 的绘制链打断，
+                //    表现就是「所有殖民者的操控界面都没了」（12-13 00:08 事故）。
                 if (p.Faction != Faction.OfPlayer)
                 {
                     try { if (p.jobs != null) p.jobs.EndCurrentJob(JobCondition.InterruptForced, false); } catch { }
@@ -251,6 +250,21 @@ namespace PannyTrainer
                     if (wasSpawned && map != null && !map.mapPawns.AllPawnsSpawned.Contains(p))
                         map.mapPawns.RegisterPawn(p);
                 }
+
+                // ── 2. 打标记 + 建立人形克隆（此后 IsColonist/工作白名单/思考树才生效）
+                if (!p.health.hediffSet.HasHediff(def)) p.health.AddHediff(def);
+                if (CloneFor(p.def) == null) { reason = "race 克隆失败"; return false; }
+                try { p.Notify_DisabledWorkTypesChanged(); } catch { }
+                // 人形组件若已被建出来（旧版转化过的半成品），清掉会引发别的问题，
+                // 这里只记一笔便于排查。
+                try
+                {
+                    if (p.apparel != null || p.style != null)
+                        Log.Warning("[PannyMechColonist] " + p.LabelShort +
+                            " 已带有人类组件（apparel=" + (p.apparel != null) +
+                            ", style=" + (p.style != null) + "），渲染可能异常。");
+                }
+                catch { }
 
                 // ── 3. 工作设置：先确保存在，再把全部工作类型拉到优先级 3
                 if (p.workSettings == null) p.workSettings = new Pawn_WorkSettings(p);
