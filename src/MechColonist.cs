@@ -727,6 +727,9 @@ namespace PannyTrainer
                         sb.Append("样例=").Append(string.Join(", ", samples.ToArray())).Append('\n');
                 }
                 catch (Exception e) { sb.Append("身体能力诊断失败：").Append(e.Message).Append('\n'); }
+
+                try
+                {
                     string treeName = p.RaceProps.thinkTreeMain != null
                         ? p.RaceProps.thinkTreeMain.defName : "(无)";
                     sb.Append("主思考树=").Append(TreeReport(treeName)).Append('\n');
