@@ -248,12 +248,26 @@ namespace PannyTrainer
     // 注意：本移植版 GameComponent 的钩子叫 LoadedGame / StartedNewGame，
     // 没有 vanilla 的 GameComponentLoaded（CI 实证 CS0115）；且 LoadedGame 时机偏早，
     // 统一推迟到第一个 GameComponentTick 执行。
+    //
+    // 另挂一个文件驱动的自检探针（与 ChatProbe 同款模式，旗标不存在时零开销）：
+    //   旗标  %LocalLow%\...\PannyTrainer_MechTest.txt   （存在即触发一次）
+    //   结果  %LocalLow%\...\PannyTrainer_MechTestResult.txt
+    // 动作：在当前地图生成一台沃芬无人机 → 转化 → 30 秒后把派系/标记/工作配置/
+    //       技能数/当前任务写进结果文件并删除旗标。
     public class MechColonistComponent : GameComponent
     {
         bool reapplyOnTick;
+        bool testRunning;
+        int testNextTick;
+        Pawn testPawn;
+        string testReport;
 
         // 本移植版 GameComponent 只有无参构造（CI 实证 CS1729），与 HealComponent 同款写法。
         public MechColonistComponent(Game g) { }
+
+        static string BaseDir { get { return UnityEngine.Application.persistentDataPath; } }
+        static string ReapplyFlagPath { get { return System.IO.Path.Combine(BaseDir, "PannyTrainer_MechTest.txt"); } }
+        static string TestResultPath { get { return System.IO.Path.Combine(BaseDir, "PannyTrainer_MechTestResult.txt"); } }
 
         public override void LoadedGame()
         {
@@ -267,11 +281,143 @@ namespace PannyTrainer
 
         public override void GameComponentTick()
         {
-            if (!reapplyOnTick) return;
-            reapplyOnTick = false;
-            int n = MechColonistUtil.ReapplyRacePatches();
-            if (n > 0)
-                Log.Message("[PannyMechColonist] 重建 race 工作白名单，涉及 " + n + " 台已转化机械。");
+            try
+            {
+                if (reapplyOnTick)
+                {
+                    reapplyOnTick = false;
+                    int n = MechColonistUtil.ReapplyRacePatches();
+                    if (n > 0)
+                        Log.Message("[PannyMechColonist] 重建 race 工作白名单，涉及 " + n + " 台已转化机械。");
+                }
+
+                if (Find.TickManager == null || Find.TickManager.TicksGame % 60 != 0) return;
+                int now = Find.TickManager.TicksGame;
+
+                if (!testRunning)
+                {
+                    if (!System.IO.File.Exists(ReapplyFlagPath)) return;
+                    StartTest(now);
+                    return;
+                }
+                if (now < testNextTick) return;
+                FinishTest();
+            }
+            catch (Exception e)
+            {
+                Log.Error("[PannyMechColonist] 自检探针异常（已停止，不影响游戏）：" + e);
+                testRunning = false;
+                try { if (System.IO.File.Exists(ReapplyFlagPath)) System.IO.File.Delete(ReapplyFlagPath); } catch { }
+            }
+        }
+
+        void StartTest(int now)
+        {
+            testRunning = true;
+            testReport = null;
+            testPawn = null;
+            Map map = Find.CurrentMap;
+            if (map == null)
+            {
+                WriteTest("无当前地图，测试中止。");
+                EndTest();
+                return;
+            }
+            PawnKindDef kind = null;
+            foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
+            {
+                if (k.race == null || k.race.race == null || !k.race.race.IsMechanoid) continue;
+                if (k.defName.StartsWith("Wolfein_Mechanoid")) { kind = k; break; }
+                if (kind == null) kind = k;   // 兜底：任意机械 kind
+            }
+            if (kind == null)
+            {
+                WriteTest("找不到任何机械 PawnKindDef，测试中止。");
+                EndTest();
+                return;
+            }
+            string r;
+            Pawn p = DebugActionsMechColonist.SpawnAndConvert(kind, out r);
+            if (p == null)
+            {
+                WriteTest("生成+转化失败：" + r);
+                EndTest();
+                return;
+            }
+            testPawn = p;
+            testReport = "kind=" + kind.defName + " 转化回执=" + (r ?? "OK") + "\n";
+            testNextTick = now + 1800;   // 30 秒后复查
+            Log.Message("[PannyMechColonist] 自检：已生成并转化 " + kind.defName + "，30 秒后复查行为。");
+        }
+
+        void FinishTest()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append(testReport);
+            Pawn p = testPawn;
+            if (p == null || p.Dead || p.Map == null)
+            {
+                sb.Append("复查时目标已失效（死亡/消失）。\n");
+            }
+            else
+            {
+                sb.Append("派系=").Append(p.Faction == Faction.OfPlayer ? "OfPlayer ✓" : (p.Faction == null ? "null" : p.Faction.Name + " ✗")).Append('\n');
+                sb.Append("殖民标记=").Append(MechColonistUtil.IsMarked(p) ? "有 ✓" : "无 ✗").Append('\n');
+                sb.Append("名字=").Append(p.Name != null ? p.Name.ToString() : "(无名)").Append('\n');
+                sb.Append("workSettings=").Append(p.workSettings != null ? "存在 ✓" : "无 ✗");
+                if (p.workSettings != null)
+                {
+                    int act = 0;
+                    foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
+                        if (p.workSettings.GetPriority(w) > 0) act++;
+                    sb.Append("（启用工作类型 ").Append(act).Append(" 个）");
+                }
+                sb.Append('\n');
+                int skillCount = -1;
+                try
+                {
+                    if (p.skills != null)
+                    {
+                        FieldInfo sf = AccessTools.Field(p.skills.GetType(), "skills");
+                        var lst = sf != null ? sf.GetValue(p.skills) as System.Collections.ICollection : null;
+                        skillCount = lst != null ? lst.Count : -1;
+                    }
+                }
+                catch { }
+                sb.Append("技能记录=").Append(skillCount >= 0 ? skillCount + " 个" :
+                    (p.skills != null ? "有（数量未知）" : "无 ✗")).Append('\n');
+                string job = "(无当前工作)";
+                try
+                {
+                    if (p.CurJob != null)
+                    {
+                        job = p.CurJob.def.defName;
+                        string jl = null;
+                        try { jl = p.CurJob.LoadedJobString; } catch { }
+                        if (!string.IsNullOrEmpty(jl)) job += "（" + jl + "）";
+                    }
+                }
+                catch { }
+                sb.Append("当前任务=").Append(job).Append('\n');
+                sb.Append("玩家控制判定=").Append(p.IsPlayerControlled ? "是 ✓" : "否 ✗").Append('\n');
+                sb.Append("心智状态=").Append(p.MentalStateDef != null ? p.MentalStateDef.defName + " ✗" : "无 ✓").Append('\n');
+            }
+            WriteTest(sb.ToString());
+            Log.Message("[PannyMechColonist] 自检完成，结果见 PannyTrainer_MechTestResult.txt");
+            EndTest();
+        }
+
+        void EndTest()
+        {
+            testRunning = false;
+            testPawn = null;
+            try { if (System.IO.File.Exists(ReapplyFlagPath)) System.IO.File.Delete(ReapplyFlagPath); } catch { }
+        }
+
+        static void WriteTest(string text)
+        {
+            try { System.IO.File.WriteAllText(TestResultPath, text, System.Text.Encoding.UTF8); }
+            catch (Exception e) { Log.Warning("[PannyMechColonist] 写结果失败：" + e.Message); }
         }
     }
 
@@ -335,23 +481,35 @@ namespace PannyTrainer
 
         static void SpawnOne(PawnKindDef kind)
         {
+            string r;
+            Pawn p = SpawnAndConvert(kind, out r);
+            if (p != null)
+                Log.Message("[PannyMechColonist] 已生成并转化机械殖民者：" +
+                    (p.Name != null ? p.Name.ToString() : p.Label) + "（" + kind.defName + "）");
+            else
+                Log.Warning("[PannyMechColonist] 生成/转化失败：" + r);
+        }
+
+        // 生成一台机械并立即转化。成功返回 pawn，失败返回 null + 原因。
+        public static Pawn SpawnAndConvert(PawnKindDef kind, out string reason)
+        {
+            reason = null;
             try
             {
                 Pawn p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, Faction.OfPlayer));
                 Map map = Find.CurrentMap;
-                if (map == null) return;
+                if (map == null) { reason = "无当前地图"; return null; }
                 // TryPlaceThing(Near) 自带可走格与就近回退（本移植版没有 TryFindNewVisitorCell）
                 if (!GenPlace.TryPlaceThing(p, UI.MouseCell(), map, ThingPlaceMode.Near))
                     GenPlace.TryPlaceThing(p, map.Center, map, ThingPlaceMode.Near);
                 string r;
-                if (MechColonistUtil.Convert(p, out r))
-                    Log.Message("[PannyMechColonist] 已生成并转化机械殖民者：" + (p.Name != null ? p.Name.ToString() : p.Label) + "（" + kind.defName + "）");
-                else
-                    Log.Warning("[PannyMechColonist] 生成成功但转化失败：" + r);
+                if (!MechColonistUtil.Convert(p, out r)) { reason = r; return null; }
+                return p;
             }
             catch (Exception e)
             {
-                Log.Warning("[PannyMechColonist] 生成失败：" + e.Message);
+                reason = e.Message;
+                return null;
             }
         }
     }
