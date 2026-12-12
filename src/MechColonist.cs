@@ -497,20 +497,26 @@ namespace PannyTrainer
                 lastLoadTry = DateTime.Now;
                 string name = (File.ReadAllText(flag) ?? "").Trim();
                 if (name.Length == 0) { File.Delete(flag); return; }
-                // 注意：本移植版 Find.GameInfo 在主菜单直接 NRE（内部无 null 保护），
-                // 判「是否已在局内」要用 Verse.Current.Game。
-                if (Verse.Current.Game != null) return;
+
+                // 只在「不在局内」时触发：Root_Play 组件是 Play 场景的标志物。
+                // 不能用 Current.Game 判——上次失败读档会留半截 Game 对象，
+                // GameDataSaveLoader 自己会 Dispose 重建，正是我们要的清理。
+                if (Verse.Current.Root_Play != null) return;
                 File.Delete(flag);
                 Log.Message("[PannyMechColonist] 主菜单读档：" + name);
-                // 必须 doAsynchronously:false（主线程）——本移植版 Game.LoadGame 内部顺序：
-                //   002d set_ProgramState → 0185 set_CurrentMap（Find.MapUI 要 UIRoot_Play）。
-                // 传 true 会走 RunEventFromAnotherThread 后台线程，UIRoot 切换被推迟到
-                // 主线程下一帧，0185 处强转 UIRoot_Entry→UIRoot_Play 直接 InvalidCastException，
-                // 读档中断、退回主菜单（22:54 实测）。quickstart 同款用 false。
-                LongEventHandler.QueueLongEvent(delegate
-                {
-                    SavedGameLoaderNow.LoadGameFromSaveFileNow(name);
-                }, "LoadingLongEvent", false, null);
+                // 官方入口（菜单「载入/继续」按钮同款，public static）。
+                // 它内部做对了三件事：
+                //   1) QueueLongEvent(PreLoadAct, sceneName:"Play", "LoadingLongEvent",
+                //      doAsync:true, inMainThread:true, …)：带场景名的重载触发 Waylith
+                //      场景切换 → Root_Play 实例化 → UIRoot_Entry 换成 UIRoot_Play；
+                //   2) PreLoadAct：ClearAllMapsAndWorld + Current.Game=new Game() +
+                //      Game.InitData.gameToLoad=存档名；
+                //   3) 之后 Root_Play.Start 消费 gameToLoad 走 SavedGameLoaderNow。
+                // 自己拼 QueueLongEvent(LoadGameFromSaveFileNow) 缺第 1 步，
+                // Game.LoadGame 的 set_CurrentMap→Find.MapUI 强转必抛
+                // InvalidCastException（23:03 实测主线程也炸）。
+                GameDataSaveLoader.LoadGame(name);
+
             }
             catch (Exception e)
             {
