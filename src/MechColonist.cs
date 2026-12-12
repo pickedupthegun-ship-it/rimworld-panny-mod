@@ -1,0 +1,328 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using LudeonTK;
+using RimWorld;
+using Verse;
+using Verse.AI;
+
+namespace PannyTrainer
+{
+    // ==================================================================
+    // 机械体 → 可操控殖民者（12-12 窗口五，用户任务：沃芬机械单位变成
+    // 和普通殖民者一样的成员：可指挥、有技能、能工作、有自己的名字）。
+    //
+    // 本机 rev1365 IL 实证（详见交接包调研文档）：
+    //  1) 沃芬机械 intelligence=ToolUser → RaceProps.Humanlike=true，
+    //     Pawn.SetFaction(OfPlayer) 内部会调 PawnComponentsUtility.
+    //     AddAndRemoveDynamicComponents → 自动补 workSettings 等殖民者组件
+    //     （和原版招募转化同一条路）。
+    //  2) 但 SetFaction 只 DeRegisterPawn 不重登记（B3）→ 手动 RegisterPawn。
+    //  3) 殖民机械的工作资格被 RaceProperties.mechEnabledWorkTypes 白名单限制
+    //     （Pawn.GetDisabledWorkTypes→FillList，IL 019e-0206 实证）；沃芬没配
+    //     这个白名单 → 全部工作被禁。→ 转化时给 race 写入全部 WorkTypeDef。
+    //  4) 技能判定 SkillRequirement.PawnSatisfies：mechFixedSkillLevel 不满足
+    //     minLevel 时回落到真实技能记录；本移植版 Pawn_SkillTracker 给所有
+    //     humanlike 小人建全技能 → 不需要异种基因。
+    //  5) Mechanoid 决策树自带玩家机械工作分支（ThinkNode_ConditionalPlayer-
+    //     ControlledMech → JobGiver_Work），但该属性要求 CompOverseerSubject.
+    //     State==Overseen（需要机械师+控制组）→ Harmony 放行已标记的机械。
+    //  6) 无机械师看管会 feral（CanGoFeral→MechanitorUtility.IsColonyMech-
+    //     RequiringMechanitor）→ 同法放行。
+    //  7) Need_MechEnergy 会耗电自毁 → ShouldHaveNeed 对已标记机械返回 false。
+    //
+    // 标记 = 隐藏健康状态 Panny_MechColonist（Defs/MechColonist.xml），随存档
+    // 持久；读档时 GameComponentLoaded 重新给 race 打白名单补丁。
+    // ==================================================================
+
+    public static class MechColonistUtil
+    {
+        public const string MarkDefName = "Panny_MechColonist";
+
+        static HediffDef markDef;
+        static readonly HashSet<string> patchedRaces = new HashSet<string>();
+
+        public static HediffDef MarkDef
+        {
+            get
+            {
+                if (markDef == null)
+                    markDef = DefDatabase<HediffDef>.GetNamedSilentFail(MarkDefName);
+                return markDef;
+            }
+        }
+
+        public static bool IsMarked(Pawn p)
+        {
+            HediffDef def = MarkDef;
+            return def != null && p != null && p.health != null
+                && p.health.hediffSet != null && p.health.hediffSet.HasHediff(def);
+        }
+
+        public static bool IsMech(Pawn p)
+        {
+            return p != null && p.RaceProps != null && p.RaceProps.IsMechanoid;
+        }
+
+        // 给 race 写入「全部工作类型」白名单；每个 race 只打一次。
+        public static void EnsureRacePatched(ThingDef raceDef)
+        {
+            try
+            {
+                if (raceDef == null || raceDef.race == null) return;
+                if (!patchedRaces.Add(raceDef.defName)) return;
+                var all = new List<string>();
+                foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
+                    all.Add(w.defName);
+                raceDef.race.mechEnabledWorkTypes = all;
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] race 白名单补丁失败（" +
+                    (raceDef == null ? "?" : raceDef.defName) + "）：" + e.Message);
+            }
+        }
+
+        // 读档后重建 race 补丁（def 修改不随存档持久）。
+        public static int ReapplyRacePatches()
+        {
+            patchedRaces.Clear();
+            int n = 0;
+            foreach (Map m in Find.Maps)
+                foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
+                    if (IsMarked(p)) { EnsureRacePatched(p.def); n++; }
+            return n;
+        }
+
+        public static bool Convert(Pawn p, out string reason)
+        {
+            reason = null;
+            if (p == null || p.Dead) { reason = "目标无效"; return false; }
+            if (!IsMech(p)) { reason = "不是机械体"; return false; }
+            try
+            {
+                bool spawned = p.Spawned;
+                Map map = p.Map ?? Find.CurrentMap;
+
+                if (p.Faction != Faction.OfPlayer)
+                {
+                    try { if (p.jobs != null) p.jobs.EndCurrentJob(JobCondition.InterruptForced, false); } catch { }
+                    p.SetFaction(Faction.OfPlayer, null);
+                    if (spawned && map != null) map.mapPawns.RegisterPawn(p);   // B3
+                }
+
+                EnsureRacePatched(p.def);
+
+                HediffDef def = MarkDef;
+                if (def == null)
+                    Log.Warning("[PannyMechColonist] 找不到 HediffDef " + MarkDefName +
+                        "（Defs/MechColonist.xml 未部署？）");
+                else if (p.health != null && !p.health.hediffSet.HasHediff(def))
+                    p.health.AddHediff(def);
+
+                if (p.workSettings == null) p.workSettings = new Pawn_WorkSettings(p);
+                p.workSettings.EnableAndInitializeIfNotAlreadyInitialized();
+                foreach (WorkTypeDef w in DefDatabase<WorkTypeDef>.AllDefsListForReading)
+                    if (p.workSettings.GetPriority(w) == 0) p.workSettings.SetPriority(w, 3);
+
+                if (p.skills == null) p.skills = new Pawn_SkillTracker(p);
+                p.skills.DirtyAptitudes();
+
+                TryGiveHumanName(p);
+
+                try { if (p.jobs != null) p.jobs.CheckForJobOverride(); } catch { }
+                Find.ColonistBar.MarkColonistsDirty();
+                return true;
+            }
+            catch (Exception e)
+            {
+                reason = e.Message;
+                return false;
+            }
+        }
+
+        static void TryGiveHumanName(Pawn p)
+        {
+            try
+            {
+                Name n = PawnBioAndNameGenerator.GeneratePawnName(p, NameStyle.Full, null, false, null);
+                if (n != null) p.Name = n;
+            }
+            catch { /* 保留机械原名，不影响转化 */ }
+        }
+    }
+
+    public static class MechColonistPatches
+    {
+        // 已标记 → 直接算玩家控制（进 Mechanoid 树的工作分支）。
+        static bool PlayerControlledPrefix(Pawn __instance, ref bool __result)
+        {
+            if (MechColonistUtil.IsMarked(__instance)) { __result = true; return false; }
+            return true;
+        }
+
+        // 已标记 → 不需要机械师（不野化；CompOverseerSubject.CanGoFeral 走这里）。
+        static bool RequiringMechanitorPrefix(Pawn __0, ref bool __result)
+        {
+            if (MechColonistUtil.IsMarked(__0)) { __result = false; return false; }
+            return true;
+        }
+
+        // 已标记 → 不挂机械能量需求（不耗电、不自毁）。原参数名 nd（IL 实证）。
+        static bool ShouldHaveNeedPrefix(Pawn_NeedsTracker __instance, NeedDef __0, ref bool __result)
+        {
+            if (__0 != null && __0.defName == "MechEnergy"
+                && __instance != null && MechColonistUtil.IsMarked(__instance.pawn))
+            { __result = false; return false; }
+            return true;
+        }
+    }
+
+    [StaticConstructorOnStartup]
+    public static class MechColonistBoot
+    {
+        static MechColonistBoot()
+        {
+            try
+            {
+                var harmony = new Harmony("panny.trainer.mechcolonist");
+                int ok = 0;
+
+                Type pawnT = AccessTools.TypeByName("Verse.Pawn");
+                MethodInfo controlled = pawnT == null ? null
+                    : AccessTools.PropertyGetter(pawnT, "IsColonyMechPlayerControlled");
+                if (controlled != null)
+                {
+                    harmony.Patch(controlled, prefix: new HarmonyMethod(
+                        typeof(MechColonistPatches).GetMethod("PlayerControlledPrefix",
+                            BindingFlags.Static | BindingFlags.NonPublic)));
+                    ok++;
+                }
+
+                Type utilT = AccessTools.TypeByName("MechanitorUtility");
+                MethodInfo requiring = utilT == null ? null
+                    : AccessTools.Method(utilT, "IsColonyMechRequiringMechanitor");
+                if (requiring != null)
+                {
+                    harmony.Patch(requiring, prefix: new HarmonyMethod(
+                        typeof(MechColonistPatches).GetMethod("RequiringMechanitorPrefix",
+                            BindingFlags.Static | BindingFlags.NonPublic)));
+                    ok++;
+                }
+
+                Type trackerT = AccessTools.TypeByName("RimWorld.Pawn_NeedsTracker");
+                Type needDefT = AccessTools.TypeByName("RimWorld.NeedDef");
+                MethodInfo shouldHave = (trackerT == null || needDefT == null) ? null
+                    : AccessTools.Method(trackerT, "ShouldHaveNeed", new[] { needDefT });
+                if (shouldHave != null)
+                {
+                    harmony.Patch(shouldHave, prefix: new HarmonyMethod(
+                        typeof(MechColonistPatches).GetMethod("ShouldHaveNeedPrefix",
+                            BindingFlags.Static | BindingFlags.NonPublic)));
+                    ok++;
+                }
+
+                Log.Message("[PannyMechColonist] 机械转殖民者补丁已注册 " + ok + "/3");
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] 注册失败（不影响游戏）：" + e.Message);
+            }
+        }
+    }
+
+    // 读档时重建 race 白名单补丁。由 HealBoot.AddComponent 挂载。
+    public class MechColonistComponent : GameComponent
+    {
+        public MechColonistComponent(Game game) : base(game) { }
+
+        public override void GameComponentLoaded()
+        {
+            int n = MechColonistUtil.ReapplyRacePatches();
+            if (n > 0)
+                Log.Message("[PannyMechColonist] 读档重建 race 工作白名单，涉及 " + n + " 台已转化机械。");
+        }
+    }
+
+    // 调试菜单入口（游戏反射扫描 [DebugAction] 自动生成菜单项；标签直接用中文）。
+    public static class DebugActionsMechColonist
+    {
+        [DebugAction("Pawns", "全图机械体转殖民者")]
+        public static void ConvertAllMechs()
+        {
+            Map map = Find.CurrentMap;
+            if (map == null) { Log.Warning("[PannyMechColonist] 无当前地图"); return; }
+            var tmp = new List<Pawn>();
+            foreach (Pawn p in map.mapPawns.AllPawnsSpawned)
+                if (MechColonistUtil.IsMech(p) && !MechColonistUtil.IsMarked(p)) tmp.Add(p);
+            int n = 0, f = 0;
+            foreach (Pawn p in tmp)
+            {
+                string r;
+                if (MechColonistUtil.Convert(p, out r)) n++; else f++;
+            }
+            Log.Message("[PannyMechColonist] 全图转化：成功 " + n + " 台，失败 " + f + "。");
+            Messages.Message("潘妮：已把 " + n + " 台机械体转化为可操控殖民者（失败 " + f + "）。",
+                MessageTypeDefOf.TaskCompletion, false);
+        }
+
+        [DebugAction("Pawns", "选中机械体转殖民者")]
+        public static void ConvertSelected()
+        {
+            var sel = Find.Selector.SelectedObjects;
+            var tmp = new List<object>(sel.Count);
+            for (int i = 0; i < sel.Count; i++) tmp.Add(sel[i]);
+            int n = 0, f = 0;
+            foreach (object o in tmp)
+            {
+                Pawn p = o as Pawn;
+                if (p == null || !MechColonistUtil.IsMech(p)) continue;
+                string r;
+                if (MechColonistUtil.Convert(p, out r)) n++; else f++;
+            }
+            Log.Message("[PannyMechColonist] 选中转化：成功 " + n + " 台，失败 " + f + "。");
+        }
+
+        // 返回 IEnumerable<DebugActionNode> 的 [DebugAction] 会自动变成子菜单
+        // （GenerateCacheForMethod 的 childGetter 分支，IL 实证）。
+        [DebugAction("Pawns", "生成机械殖民者...")]
+        public static IEnumerable<DebugActionNode> SpawnMechColonistMenu()
+        {
+            foreach (PawnKindDef k in DefDatabase<PawnKindDef>.AllDefsListForReading)
+            {
+                if (k.race == null || k.race.race == null || !k.race.race.IsMechanoid) continue;
+                PawnKindDef kind = k;
+                string label = null;
+                try { label = kind.LabelCap; } catch { }
+                if (string.IsNullOrEmpty(label)) label = kind.defName;
+                yield return new DebugActionNode(label, DebugActionType.Action, delegate
+                {
+                    SpawnOne(kind);
+                }, null);
+            }
+        }
+
+        static void SpawnOne(PawnKindDef kind)
+        {
+            try
+            {
+                Pawn p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(kind, Faction.OfPlayer));
+                Map map = Find.CurrentMap;
+                if (map == null) return;
+                // TryPlaceThing(Near) 自带可走格与就近回退（本移植版没有 TryFindNewVisitorCell）
+                if (!GenPlace.TryPlaceThing(p, UI.MouseCell(), map, ThingPlaceMode.Near))
+                    GenPlace.TryPlaceThing(p, map.Center, map, ThingPlaceMode.Near);
+                string r;
+                if (MechColonistUtil.Convert(p, out r))
+                    Log.Message("[PannyMechColonist] 已生成并转化机械殖民者：" + (p.Name != null ? p.Name.ToString() : p.Label) + "（" + kind.defName + "）");
+                else
+                    Log.Warning("[PannyMechColonist] 生成成功但转化失败：" + r);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] 生成失败：" + e.Message);
+            }
+        }
+    }
+}

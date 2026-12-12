@@ -43,6 +43,8 @@ namespace PannyTrainer
                 __instance.components.Add(new AoTempFuseComponent(__instance));
             if (!__instance.components.OfType<ChatProbeComponent>().Any())
                 __instance.components.Add(new ChatProbeComponent(__instance));
+            if (!__instance.components.OfType<MechColonistComponent>().Any())
+                __instance.components.Add(new MechColonistComponent(__instance));
         }
     }
 

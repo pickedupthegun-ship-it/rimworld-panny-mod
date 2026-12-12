@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+
+  <!-- 机械体转殖民者的标记（随存档持久）。MechColonist.cs 的 Harmony 补丁以它为开关：
+       带此状态的机械 = 玩家控制、无需机械师、不耗电、全工作类型。 -->
+  <HediffDef>
+    <defName>Panny_MechColonist</defName>
+    <label>殖民核心</label>
+    <description>这台机械已被转化为殖民地成员：可指挥、可在「工作」页分配任务、拥有技能与自己的名字，不再需要机械师看管，也不会因能量耗尽而关机。</description>
+    <isBad>false</isBad>
+    <defaultLabelColor>(0.45, 0.85, 0.6)</defaultLabelColor>
+    <scenarioCanAdd>false</scenarioCanAdd>
+    <stages>
+      <li>
+        <minSeverity>0</minSeverity>
+      </li>
+    </stages>
+  </HediffDef>
+
+</Defs>
