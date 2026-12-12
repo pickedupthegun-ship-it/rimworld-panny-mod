@@ -410,20 +410,56 @@ namespace PannyTrainer
         {
             return !MechColonistUtil.IsMarked(BreakerPawn(__instance));
         }
+
+        // 最底层闸门：已转化小人一律不许进入精神崩溃状态。
+        // MentalBreaker 那两处只管「情绪随机崩溃」，实测仍会从别的路径进
+        // InsultingSpree，所以直接在 MentalStateHandler.TryStartMentalState 上拦。
+        static FieldInfo handlerPawnField;
+        static Pawn HandlerPawn(MentalStateHandler h)
+        {
+            try
+            {
+                if (handlerPawnField == null)
+                    handlerPawnField = AccessTools.Field(typeof(MentalStateHandler), "pawn");
+                return handlerPawnField == null ? null : handlerPawnField.GetValue(h) as Pawn;
+            }
+            catch { return null; }
+        }
+
+        static bool NoMentalStatePrefix(MentalStateHandler __instance)
+        {
+            return !MechColonistUtil.IsMarked(HandlerPawn(__instance));
+        }
     }
 
     [StaticConstructorOnStartup]
     public static class MechColonistBoot
     {
+        // 本移植版有些类型的命名空间与 vanilla 不同（例如 MentalBreaker 在 Verse.AI
+        // 而不是 RimWorld），写死一个名字很容易静默失配 → 这里按多个候选依次找。
+        static Type FindType(params string[] names)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                try
+                {
+                    Type t = AccessTools.TypeByName(names[i]);
+                    if (t != null) return t;
+                }
+                catch { }
+            }
+            return null;
+        }
+
         static MechColonistBoot()
         {
             try
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
-                int total = 7;
+                int total = 8;
 
-                Type pawnT = AccessTools.TypeByName("Verse.Pawn");
+                Type pawnT = FindType("Verse.Pawn");
                 MethodInfo raceProps = pawnT == null ? null
                     : AccessTools.PropertyGetter(pawnT, "RaceProps");
                 if (raceProps != null)
@@ -442,7 +478,7 @@ namespace PannyTrainer
                     ok++;
                 }
 
-                Type utilT = AccessTools.TypeByName("MechanitorUtility");
+                Type utilT = FindType("MechanitorUtility", "RimWorld.MechanitorUtility");
                 MethodInfo requiring = utilT == null ? null
                     : AccessTools.Method(utilT, "IsColonyMechRequiringMechanitor");
                 if (requiring != null)
@@ -452,8 +488,8 @@ namespace PannyTrainer
                     ok++;
                 }
 
-                Type trackerT = AccessTools.TypeByName("RimWorld.Pawn_NeedsTracker");
-                Type needDefT = AccessTools.TypeByName("RimWorld.NeedDef");
+                Type trackerT = FindType("RimWorld.Pawn_NeedsTracker");
+                Type needDefT = FindType("RimWorld.NeedDef");
                 MethodInfo shouldHave = (trackerT == null || needDefT == null) ? null
                     : AccessTools.Method(trackerT, "ShouldHaveNeed", new[] { needDefT });
                 if (shouldHave != null)
@@ -463,8 +499,8 @@ namespace PannyTrainer
                     ok++;
                 }
 
-                Type wmT = AccessTools.TypeByName("Verse.AI.ThinkNode_ConditionalWorkMode");
-                Type pawnT2 = AccessTools.TypeByName("Verse.Pawn");
+                Type wmT = FindType("Verse.AI.ThinkNode_ConditionalWorkMode", "RimWorld.ThinkNode_ConditionalWorkMode");
+                Type pawnT2 = FindType("Verse.Pawn");
                 MethodInfo satisfied = (wmT == null || pawnT2 == null) ? null
                     : AccessTools.Method(wmT, "Satisfied", new[] { pawnT2 });
                 if (satisfied != null)
@@ -474,7 +510,7 @@ namespace PannyTrainer
                     ok++;
                 }
 
-                Type jgwT = AccessTools.TypeByName("RimWorld.JobGiver_Work");
+                Type jgwT = FindType("RimWorld.JobGiver_Work");
                 MethodInfo jgwTry = jgwT == null ? null
                     : AccessTools.Method(jgwT, "TryIssueJobPackage");
                 if (jgwTry != null)
@@ -485,7 +521,7 @@ namespace PannyTrainer
                         AccessTools.Method(typeof(MechColonistPatches), "JobGiverWorkCountPostfix")));
                 }
 
-                Type mbT = AccessTools.TypeByName("RimWorld.MentalBreaker");
+                Type mbT = FindType("Verse.AI.MentalBreaker", "RimWorld.MentalBreaker");
                 MethodInfo canBreak = mbT == null ? null
                     : AccessTools.PropertyGetter(mbT, "CanDoRandomMentalBreaks");
                 if (canBreak != null)
@@ -500,6 +536,16 @@ namespace PannyTrainer
                 {
                     harmony.Patch(moodBreak, prefix: new HarmonyMethod(
                         AccessTools.Method(typeof(MechColonistPatches), "NoMoodBreakPrefix")));
+                    ok++;
+                }
+
+                Type mshT = FindType("Verse.AI.MentalStateHandler", "RimWorld.MentalStateHandler");
+                MethodInfo tryStart = mshT == null ? null
+                    : AccessTools.Method(mshT, "TryStartMentalState");
+                if (tryStart != null)
+                {
+                    harmony.Patch(tryStart, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "NoMentalStatePrefix")));
                     ok++;
                 }
 
