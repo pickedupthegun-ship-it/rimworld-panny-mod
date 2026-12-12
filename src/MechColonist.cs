@@ -170,7 +170,7 @@ namespace PannyTrainer
             {
                 foreach (Map m in Find.Maps)
                     foreach (Pawn p in m.mapPawns.AllPawnsSpawned)
-                        if (IsMarked(p)) { CloneFor(p.def); StripMechOnlyNeeds(p); n++; }
+                        if (IsMarked(p)) { EnsureRacePatched(p.def); StripMechOnlyNeeds(p); n++; }
             }
             catch (Exception e)
             {
@@ -198,6 +198,28 @@ namespace PannyTrainer
                     Log.Message("[PannyMechColonist] " + p.LabelShort + " 已摘除 " + removed + " 项机械专用需求。");
             }
             catch { }
+        }
+
+        // ── race 级：把 mechEnabledWorkTypes 填成全部工作类型 ──
+        // 这是「殖艮机械能不能干活」的白名单（Pawn.GetDisabledWorkTypes→FillList）。
+        // 注意是 race 共享对象：敌对沃芬机械也会一并放开，但它们没有统御者、
+        // ThinkNode_ConditionalWorkMode 返回 false，实际不会跑去干活。
+        static readonly HashSet<string> patchedRaces = new HashSet<string>();
+
+        public static void EnsureRacePatched(ThingDef raceDef)
+        {
+            try
+            {
+                if (raceDef == null || raceDef.race == null) return;
+                if (!patchedRaces.Add(raceDef.defName)) return;
+                raceDef.race.mechEnabledWorkTypes =
+                    new List<WorkTypeDef>(DefDatabase<WorkTypeDef>.AllDefsListForReading);
+            }
+            catch (Exception e)
+            {
+                Log.Warning("[PannyMechColonist] race 工作白名单失败（" +
+                    (raceDef == null ? "?" : raceDef.defName) + "）：" + e.Message);
+            }
         }
 
         public static bool IsMech(Pawn p)
@@ -253,7 +275,11 @@ namespace PannyTrainer
 
                 // ── 2. 打标记 + 建立人形克隆（此后 IsColonist/工作白名单/思考树才生效）
                 if (!p.health.hediffSet.HasHediff(def)) p.health.AddHediff(def);
-                if (CloneFor(p.def) == null) { reason = "race 克隆失败"; return false; }
+                // 不做 Humanlike 人形化！机械身体 + Humanlike 会让 PawnRenderer 走
+                // 头部/衣物绘制而每帧 NRE（"Exception drawing Wolfein_..."），
+                // 直接打断 UIRoot_Play 绘制链 → 全体殖民者操控界面消失（12-13 00:08 事故）。
+                // 改为 race 级工作白名单（机械仍走 Mechanoid 思考树）。
+                EnsureRacePatched(p.def);
                 try { p.Notify_DisabledWorkTypesChanged(); } catch { }
                 // 人形组件若已被建出来（旧版转化过的半成品），清掉会引发别的问题，
                 // 这里只记一笔便于排查。
@@ -580,17 +606,9 @@ namespace PannyTrainer
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
-                int total = 10;
+                int total = 9;
 
                 Type pawnT = FindType("Verse.Pawn");
-                MethodInfo raceProps = pawnT == null ? null
-                    : AccessTools.PropertyGetter(pawnT, "RaceProps");
-                if (raceProps != null)
-                {
-                    harmony.Patch(raceProps, prefix: new HarmonyMethod(
-                        AccessTools.Method(typeof(MechColonistPatches), "RacePropsPrefix")));
-                    ok++;
-                }
 
                 MethodInfo controlled = pawnT == null ? null
                     : AccessTools.PropertyGetter(pawnT, "IsColonyMechPlayerControlled");
