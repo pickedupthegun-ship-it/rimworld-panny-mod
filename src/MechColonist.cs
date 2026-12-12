@@ -441,6 +441,16 @@ namespace PannyTrainer
         {
             return !MechColonistUtil.IsMarked(HandlerPawn(__instance));
         }
+
+        // 已转化 → 允许征召。IL 实证 CanDraftMech 在「无统御者」时返回 false
+        // （004d brfalse → 009a），而转化机械没有机械师 → 不可征召 → 用户无法
+        // 指挥它作战。放行后本移植版原生的机械征召链路（PawnColumnWorker_DraftMech、
+        // FloatMenuOptionProvider_DraftedAttack/DraftedMove）全部可用。
+        static bool CanDraftMechPrefix(Pawn __0, ref AcceptanceReport __result)
+        {
+            if (MechColonistUtil.IsMarked(__0)) { __result = true; return false; }
+            return true;
+        }
     }
 
     [StaticConstructorOnStartup]
@@ -468,7 +478,7 @@ namespace PannyTrainer
             {
                 var harmony = new Harmony("panny.trainer.mechcolonist");
                 int ok = 0;
-                int total = 8;
+                int total = 9;
 
                 Type pawnT = FindType("Verse.Pawn");
                 MethodInfo raceProps = pawnT == null ? null
@@ -557,6 +567,16 @@ namespace PannyTrainer
                 {
                     harmony.Patch(tryStart, prefix: new HarmonyMethod(
                         AccessTools.Method(typeof(MechColonistPatches), "NoMentalStatePrefix")));
+                    ok++;
+                }
+
+                Type muT = FindType("MechanitorUtility", "RimWorld.MechanitorUtility");
+                MethodInfo canDraft = muT == null ? null
+                    : AccessTools.Method(muT, "CanDraftMech");
+                if (canDraft != null)
+                {
+                    harmony.Patch(canDraft, prefix: new HarmonyMethod(
+                        AccessTools.Method(typeof(MechColonistPatches), "CanDraftMechPrefix")));
                     ok++;
                 }
 
@@ -804,7 +824,7 @@ namespace PannyTrainer
                 if (enemyKind == null) return;
                 Pawn e = PawnGenerator.GeneratePawn(new PawnGenerationRequest(enemyKind));
                 IntVec3 ec;
-                CellFinder.TryFindRandomCellNear(p.Position + new IntVec3(10, 0, 0), p.Map, 3,
+                CellFinder.TryFindRandomCellNear(p.Position + new IntVec3(6, 0, 0), p.Map, 2,
                     delegate (IntVec3 x) { return x.InBounds(p.Map) && x.Standable(p.Map) && x.GetEdifice(p.Map) == null; },
                     out ec);
                 if (!ec.InBounds(p.Map)) return;
@@ -1083,6 +1103,13 @@ namespace PannyTrainer
                     string.IsNullOrEmpty(sawWorkJob) ? "无" : sawWorkJob + " ✓").Append('\n');
                 sb.Append("期间观察到的攻击任务=").Append(
                     string.IsNullOrEmpty(sawCombatJob) ? "无" : sawCombatJob + " ✓").Append('\n');
+                try
+                {
+                    if (testEnemy == null) sb.Append("敌方测试单位=未生成\n");
+                    else if (testEnemy.Dead) sb.Append("敌方测试单位=已被击杀（战斗验证不 conclusive，人类可能先动手）\n");
+                    else sb.Append("敌方测试单位=存活，其任务=").Append(JobLabel(testEnemy)).Append('\n');
+                }
+                catch { }
                 try
                 {
                     Type mu = AccessTools.TypeByName("MechanitorUtility");
